@@ -17,7 +17,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=26"
+    "node": ">=22.18"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('src/ui/page.html', 'dist/ui/page.html')\"",
