@@ -351,9 +351,14 @@ async function main() {
             if (!existsSync(dir)) throw new Error(`${dir} not found`);
             checkFfmpeg();
             const port = num(v.port, "port") ?? DEFAULT_PORT;
-            const { url } = await startUi({ dir, port, host: v.host, log }).catch((e: NodeJS.ErrnoException) => {
+            const { url, close } = await startUi({ dir, port, host: v.host, log }).catch((e: NodeJS.ErrnoException) => {
                 throw e.code === "EADDRINUSE" ? new Error(`port ${port} is in use; pick another with --port`) : e;
             });
+            // Exit on SIGTERM/SIGINT explicitly: as PID 1 in a container, Node ignores them
+            // by default, so `docker stop` would wait for its timeout and then SIGKILL.
+            for (const sig of ["SIGTERM", "SIGINT"] as const) {
+                process.once(sig, () => { close(); process.exit(0); });
+            }
             log(`VideoArtifex UI for ${resolve(dir)}`);
             log(`open ${url}  (Ctrl+C to stop)`);
             break;

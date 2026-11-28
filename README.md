@@ -37,7 +37,7 @@ native ffmpeg, so Claude Code (or a script, or CI) can drive it end to end.
 
 ## Requirements
 
-- Node.js 20+
+- Node.js 26+
 - ffmpeg 6+ with libass (most builds: `brew install ffmpeg`,
   `sudo apt install ffmpeg`, `winget install ffmpeg`)
 - For captions: [uv](https://docs.astral.sh/uv/). faster-whisper is installed

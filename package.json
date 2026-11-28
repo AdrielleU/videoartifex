@@ -17,14 +17,14 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=26"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('src/ui/page.html', 'dist/ui/page.html')\"",
     "typecheck": "tsc --noEmit",
     "test": "node --test 'test/**/*.test.ts'",
     "dev": "node src/cli.ts",
-    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+    "prepublishOnly": "pnpm run typecheck && pnpm test && pnpm run build"
   },
   "keywords": [
     "ffmpeg",
@@ -36,7 +36,8 @@
     "screen-recording"
   ],
   "devDependencies": {
-    "@types/node": "^22.20.5",
-    "typescript": "5.9"
-  }
+    "@types/node": "^26.6.11",
+    "typescript": "7.0"
+  },
+  "packageManager": "pnpm@12.23.0"
 }
