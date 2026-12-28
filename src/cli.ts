@@ -5,7 +5,7 @@ import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { analyze, sidecar } from "./analyze/index.ts";
 import { detectBeats, snapToBeat, validateBeats, type Beats } from "./analyze/beats.ts";
-import { tempDir } from "./cleanup.ts";
+import { saveText, tempDir } from "./cleanup.ts";
 import { checkFfmpeg, ffmpegMajor } from "./ffmpeg.ts";
 import { snapshot } from "./frames.ts";
 import { plan, type Analysis, type PlanOptions } from "./plan.ts";
@@ -137,7 +137,7 @@ async function doAnalyze(video: string, v: Values) {
 function doPlan(analysisFile: string, analysis: Analysis, v: Values, out?: string): string {
     const file = out ?? sidecar(resolve(dirname(analysisFile), analysis.input), "edit.json");
     const spec = plan(analysis, { ...planOptions(v), kept: keptSettings(file) });
-    writeFileSync(file, JSON.stringify(spec, null, 2) + "\n");
+    saveText(file, JSON.stringify(spec, null, 2) + "\n");
     const kept = spec.keep?.reduce((n, r) => n + r.end - r.start, 0) ?? analysis.media.duration;
     log(`plan: keep ${kept.toFixed(1)} of ${analysis.media.duration.toFixed(1)} s, ${spec.zooms?.length ?? 0} zooms, captions ${spec.captions ? "on" : "off"}`);
     log(`wrote ${file}`);

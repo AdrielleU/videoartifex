@@ -362,7 +362,7 @@ function restoreRange(a, b) {
 
 // ---------- moving the sound ----------
 
-const MAX_SHIFT = 3;
+const MAX_SHIFT = 10;
 
 /** Seconds the sound plays later (+) or earlier (-) than the picture, including a drag in progress. */
 function shiftNow() { return S.shiftDrag ?? S.edit?.audio?.offset ?? 0; }
@@ -1420,7 +1420,8 @@ function audioPane() {
     if (!S.proj.media.hasAudio) return el("p", { className: "hint", textContent: "This video has no sound." });
     const v = shiftNow();
     const step = d => el("button", { textContent: `${d > 0 ? "+" : "−"}${Math.abs(d)}`, title: `${Math.abs(d)} s ${d > 0 ? "later" : "earlier"}`, onclick: () => setShift(shiftNow() + d) });
-    const slider = el("input", { id: "shift", type: "range", min: -MAX_SHIFT, max: MAX_SHIFT, step: 0.01, value: v });
+    const reach = Math.abs(v) > 3 ? MAX_SHIFT : 3; // short, so it stays precise; the box and the track go further
+    const slider = el("input", { id: "shift", type: "range", min: -reach, max: reach, step: 0.01, value: v });
     slider.oninput = () => tryShift(Number(slider.value));
     slider.onchange = () => setShift(Number(slider.value));
     return el("div", {},
@@ -1428,11 +1429,12 @@ function audioPane() {
             el("div", { id: "shiftnow", textContent: shiftText(v) }),
             slider,
             el("div", { className: "row", style: "justify-content:space-between" },
-                el("span", { className: "hint", textContent: "3 s earlier" }), el("span", { className: "hint", textContent: "3 s later" })),
+                el("span", { className: "hint", textContent: `${reach} s earlier` }), el("span", { className: "hint", textContent: `${reach} s later` })),
             el("div", { className: "row" }, step(-0.1), step(-0.01), num(v, setShift, { step: 0.01, min: -MAX_SHIFT, max: MAX_SHIFT }), step(0.01), step(0.1),
                 el("button", { textContent: "Reset", disabled: !v, onclick: () => setShift(0) })),
         ),
-        el("p", { className: "hint", textContent: "Or drag the sound track on the timeline (hold Shift for small steps). Play the video while you move it, and stop when lips and voice match." }),
+        el("p", { className: "hint", textContent: `Or drag the sound track on the timeline (hold Shift for small steps). Play the video while you move it, and stop when lips and voice match. For up to ${MAX_SHIFT} s, type it in the box.` }),
+        el("p", { className: "hint", textContent: "If the sound is all you change, the export keeps the picture exactly as it is and is done much faster." }),
         el("p", { className: "hint", textContent: "Captions move with the sound. Cuts and zooms stay with the picture: if pauses were cut before you moved the sound, click Auto plan again. It keeps the sound where you put it." }),
         ...volumeCards(),
     );

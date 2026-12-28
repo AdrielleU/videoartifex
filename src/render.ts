@@ -138,20 +138,23 @@ export async function render(specFile: string, opts: RenderOptions = {}): Promis
             const evenOut = normalize && volume !== 0 ? await (opts.evenOut?.() ?? measureEvenOut(input, sound)) : [];
             sound.audioLevel = levelFilters(volume, evenOut);
         }
-        const graph = buildGraph({ ...sound, vw, vh, crop, width, height, zoom: zoomFilter(zooms, fps, view), assFile, hasAudio: media.hasAudio });
+        const copyPicture = !preview && !intermediate && media.hasAudio && !!media.plainH264 && onlySoundChanged(spec, segments, media.duration, fps);
+        const graph = copyPicture ? audioChain(sound) : buildGraph({ ...sound, vw, vh, crop, width, height, zoom: zoomFilter(zooms, fps, view), assFile, hasAudio: media.hasAudio });
         const audio = media.hasAudio || intermediate;
         writeFileSync(graphFile, graph);
 
         const args = [
             "-y", "-i", input,
             ...graphArgs(graphFile),
-            "-map", "[v]",
+            "-map", copyPicture ? "0:v:0" : "[v]",
             ...(audio ? ["-map", "[a]", ...(intermediate ? ["-c:a", "pcm_s16le"] : ["-c:a", "aac", "-b:a", "160k"])] : []),
-            "-c:v", "libx264",
-            "-preset", preview ? "ultrafast" : "veryfast",
-            "-crf", String(preview ? 28 : spec.output?.crf ?? 20),
-            "-pix_fmt", "yuv420p",
-            "-r", String(fps),
+            ...(copyPicture ? ["-c:v", "copy"] : [
+                "-c:v", "libx264",
+                "-preset", preview ? "ultrafast" : "veryfast",
+                "-crf", String(preview ? 28 : spec.output?.crf ?? 20),
+                "-pix_fmt", "yuv420p",
+                "-r", String(fps),
+            ]),
             ...(intermediate ? [] : ["-movflags", "+faststart"]),
         ];
         // Subtitles are referenced relative to the temp dir, which avoids
@@ -162,7 +165,7 @@ export async function render(specFile: string, opts: RenderOptions = {}): Promis
             output,
             duration,
             sourceDuration: media.duration,
-            removed: media.duration - duration,
+            removed: Math.max(0, media.duration - duration),
             zooms: zooms.length,
             captions: captionCount,
             seconds: (Date.now() - began) / 1000,
@@ -170,6 +173,17 @@ export async function render(specFile: string, opts: RenderOptions = {}): Promis
     } finally {
         remove();
     }
+}
+
+/**
+ * True when the edit only moves the sound or sets its level. The picture is then
+ * copied: a long recording is done in a fraction of the time, with no loss.
+ */
+export function onlySoundChanged(spec: EditSpec, segments: Segment[], duration: number, fps: number): boolean {
+    const { path: _, ...output } = spec.output ?? {};
+    const whole = segments.length === 1 && segments[0]!.start === 0 && duration - segments[0]!.end < 2 / fps;
+    const sound = !!spec.audio && (!!spec.audio.offset || (spec.audio.volume ?? 1) !== 1 || !!spec.audio.normalize);
+    return sound && whole && !spec.zooms?.length && !spec.captions && !spec.focus && !Object.keys(output).length;
 }
 
 /** What becomes of the source's sound. */

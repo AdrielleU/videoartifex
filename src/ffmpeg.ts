@@ -14,6 +14,8 @@ export interface MediaInfo {
     height: number;
     fps: number;
     hasAudio: boolean;
+    /** The picture is H.264 as players expect it, so it can go into an MP4 without encoding it again. */
+    plainH264?: boolean;
     /** Recording time from the file's metadata, when present (ISO 8601). */
     created?: string;
 }
@@ -50,7 +52,7 @@ export function probe(file: string): MediaInfo {
     if (r.status !== 0) throw new FfmpegError(`ffprobe failed on ${file}: ${r.stderr.trim()}`);
     const data = JSON.parse(r.stdout) as {
         format?: { duration?: string; tags?: { creation_time?: string } };
-        streams?: { codec_type?: string; width?: number; height?: number; avg_frame_rate?: string; r_frame_rate?: string; duration?: string; side_data_list?: { rotation?: number }[] }[];
+        streams?: { codec_type?: string; codec_name?: string; pix_fmt?: string; width?: number; height?: number; avg_frame_rate?: string; r_frame_rate?: string; duration?: string; side_data_list?: { rotation?: number }[] }[];
     };
     const video = data.streams?.find(s => s.codec_type === "video");
     if (!video?.width || !video.height) throw new FfmpegError(`${file} has no video stream`);
@@ -70,6 +72,7 @@ export function probe(file: string): MediaInfo {
         height: turned ? video.width : video.height,
         fps,
         hasAudio: !!data.streams?.some(s => s.codec_type === "audio"),
+        ...(video.codec_name === "h264" && /^yuvj?420p$/.test(video.pix_fmt ?? "") ? { plainH264: true } : {}),
         ...(data.format?.tags?.creation_time ? { created: data.format.tags.creation_time } : {}),
     };
 }

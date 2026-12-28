@@ -24,7 +24,7 @@ export interface Focus {
 
 export interface AudioSpec {
     /**
-     * Seconds the sound is moved against the picture, -3..3. Positive plays it
+     * Seconds the sound is moved against the picture, -10..10. Positive plays it
      * later. Cuts and zooms stay with the picture, captions move with the sound.
      */
     offset?: number;
@@ -35,7 +35,7 @@ export interface AudioSpec {
 }
 
 /** The furthest the sound can be moved, each way. */
-export const MAX_AUDIO_OFFSET = 3;
+export const MAX_AUDIO_OFFSET = 10;
 export const MAX_VOLUME = 4;
 
 export interface Range {

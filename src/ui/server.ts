@@ -5,6 +5,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from "node:p
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { analyze, sidecar } from "../analyze/index.ts";
+import { saveText } from "../cleanup.ts";
 import { assemble } from "../assemble.ts";
 import { FROM_START, probe, runRaw } from "../ffmpeg.ts";
 import { combine, renderSequence, sequenceStem } from "../sequence.ts";
@@ -189,7 +190,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
         } catch (e) {
             throw new HttpError(400, (e as Error).message);
         }
-        writeFileSync(join(dir, name), JSON.stringify(data, null, 2) + "\n");
+        saveText(join(dir, name), JSON.stringify(data, null, 2) + "\n");
     }
 
     /**
@@ -322,7 +323,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
         } catch (e) {
             throw new HttpError(400, (e as Error).message);
         }
-        writeFileSync(sidecar(video, "edit.json"), JSON.stringify(data, null, 2) + "\n");
+        saveText(sidecar(video, "edit.json"), JSON.stringify(data, null, 2) + "\n");
     }
 
     interface JobBody extends PlanOptions {
@@ -368,7 +369,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
 
         const writePlan = (analysis: Analysis) => {
             const spec = plan(analysis, { ...planOpts, kept: keptSettings(sidecar(video, "edit.json")) });
-            writeFileSync(sidecar(video, "edit.json"), JSON.stringify(spec, null, 2) + "\n");
+            saveText(sidecar(video, "edit.json"), JSON.stringify(spec, null, 2) + "\n");
             say(`planned: ${spec.keep?.length ?? 1} kept ranges, ${spec.zooms?.length ?? 0} zooms, captions ${spec.captions ? "on" : "off"}`);
         };
         const doRender = async (preview: boolean) => {
@@ -388,7 +389,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
                     log: say,
                     quiet: true,
                 });
-                writeFileSync(video, JSON.stringify(seq, null, 2) + "\n");
+                saveText(video, JSON.stringify(seq, null, 2) + "\n");
                 say(`planned ${seq.items.length} clips${seq.unmatched?.length ? `, ${seq.unmatched.length} script lines not found` : ""}`);
                 return;
             }

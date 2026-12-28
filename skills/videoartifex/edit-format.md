@@ -78,7 +78,7 @@ middle falls in a cut section are dropped.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `offset` | `0` | Seconds the sound is moved, `-3` to `3`. Positive plays it later, negative earlier. For recordings where voice and lips don't match. |
+| `offset` | `0` | Seconds the sound is moved, `-10` to `10`. Positive plays it later, negative earlier. For recordings where voice and lips don't match. If `audio` is all an edit changes and the video is H.264, the export copies the picture without encoding it again. |
 | `volume` | `1` | `0` to `4`. `0.5` is half as loud, `2` twice, `0` silent. Above `1`, peaks are held back so that they don't distort. |
 | `normalize` | `false` | `true` evens out the loudness: quiet stretches are raised and the whole ends up near -14 LUFS, the usual loudness of online video. For quiet or uneven voices. `volume` is applied after it. |
 

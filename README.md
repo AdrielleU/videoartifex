@@ -98,8 +98,9 @@ edit applied live, so you see and hear the result without rendering.
   order of a script. **Split here** (`S`) cuts a clip in two, and **Add another
   video** puts one before, after or in the middle. Drag the clips to reorder.
 - **Sound:** if voice and lips don't match, drag the sound track on the
-  timeline up to 3 seconds earlier or later. The Audio tab also has the volume
-  and **Even out loudness** for quiet or uneven voices.
+  timeline up to 10 seconds earlier or later. The Audio tab also has the
+  volume and **Even out loudness** for quiet or uneven voices. If the sound is
+  all you change, the export copies an H.264 picture as it is: fast, no loss.
 - **Picture:** add a zoom at the playhead (`Z`) and click the video to aim it.
   In the Output tab pick vertical, square or another size, with black bars or
   filled; drag the picture to choose what stays in view.
