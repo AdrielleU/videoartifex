@@ -187,6 +187,7 @@ dialog select { min-width: 0; max-width: 100%; }
             <div id="frame" hidden>
                 <div id="pic"><video id="src" preload="auto" playsinline></video><div id="focus" hidden></div></div>
                 <audio id="sound" preload="auto"></audio>
+                <audio id="sound2" preload="auto"></audio>
                 <video id="out" preload="auto" playsinline controls hidden></video>
                 <div id="cap" hidden></div>
                 <div id="cutflag" hidden>CUT</div>
@@ -329,7 +330,7 @@ const S = {
 const video = $("src");
 video.addEventListener("error", () => { if (video.error && video.getAttribute("src")) report(`the browser can't play a video: code ${video.error.code} ${video.error.message}`); });
 const outVideo = $("out");
-const sound = $("sound");
+const soundPlayers = [$("sound"), $("sound2")];
 
 // ---------- edit model ----------
 
@@ -410,35 +411,153 @@ function setAudio(key, value) {
 
 /**
  * Live playback of moved sound: the video is muted and a second player of the
- * same file runs `shiftNow()` seconds beside it, held in step by small speed
- * changes, or a jump when it is far off (after a seek or a cut).
+ * same file is heard. That sound is never sped up, slowed down or pulled back
+ * into step, as all of that can be heard: the silent picture follows it instead.
+ * At a cut a third player, already running at the other side, takes over.
  */
-let lastJump = 0;
+let [sound, spare] = soundPlayers;
+const beside = {
+    on: false, // the second player is in use
+    heard: false, // and has taken over from the video's own sound
+    clip: null, // the clip it plays
+    shift: 0, next: 0, since: 0, // the move being played, the one asked for, and since when
+    place: false, // the picture was sent somewhere else: the sound must go there
+    target: null, // where the picture was sent to follow the sound
+    off: null, // how far the picture is ahead of the sound, averaged
+    lead: 0.1, sent: 0, // how far ahead to aim, as a jump of the picture takes time
+    primed: null, // where the spare player waits
+};
+const running = p => !p.paused && !p.seeking && !p.ended && p.readyState >= 3;
+const near = (a, b, by) => a != null && b != null && Math.abs(a - b) < by;
+/** The picture is on its way to a place it was not sent to by followSound(). */
+const sentElsewhere = () => video.seeking && !near(video.currentTime, beside.target, 0.01);
+/** The time in the picture that belongs to what is heard now. */
+const playTime = () => beside.on && beside.heard && !beside.place && running(sound) && !sentElsewhere() ? sound.currentTime + beside.shift : video.currentTime;
+
+function muteOthers() {
+    video.muted = beside.on && beside.heard;
+    sound.muted = !beside.heard;
+    spare.muted = true;
+}
+function stopBeside() {
+    beside.place = false;
+    if (!beside.on) return;
+    for (const p of soundPlayers) p.pause();
+    Object.assign(beside, { on: false, heard: false, target: null, off: null, primed: null });
+    video.playbackRate = 1;
+    muteOthers();
+}
+
 function syncSound() {
-    const shift = S.mode === "live" && S.proj?.media.hasAudio ? shiftNow() : 0;
-    video.muted = shift !== 0;
-    if (!shift) { if (!sound.paused) sound.pause(); return; }
+    const now = performance.now();
+    const usable = S.mode === "live" && !!S.proj?.media.hasAudio && !sound.error;
+    const wanted = usable ? shiftNow() : 0;
+    if (wanted !== beside.next) { beside.next = wanted; beside.since = now; }
+    const clip = `${clipKey()} ${video.getAttribute("src")}`;
+    if (clip !== beside.clip) { beside.clip = clip; beside.shift = wanted; beside.place = true; beside.primed = null; }
+    // Dragged: the picture moves once the slider rests.
+    else if (beside.shift !== wanted && (video.paused || now - beside.since > 200)) { beside.shift = wanted; beside.off = null; beside.primed = null; }
+    // Moved back to 0 while playing: the picture's own sound takes over at the next pause.
+    if (!usable || (!beside.shift && (video.paused || !beside.on || beside.place))) return stopBeside();
+
+    const shift = beside.shift;
     const src = video.getAttribute("src");
-    if (sound.getAttribute("src") !== src) sound.setAttribute("src", src);
+    for (const p of soundPlayers) if (p.getAttribute("src") !== src) p.setAttribute("src", src);
+    if (!beside.on) {
+        beside.on = true;
+        beside.heard = video.paused || beside.place;
+    }
+    if (sentElsewhere()) beside.place = true;
+    if (!beside.heard) beside.heard = video.paused || beside.place || running(sound);
+    muteOthers();
+    if (!beside.heard) return takeOver();
+
     const want = video.currentTime - shift;
-    const off = sound.currentTime - want;
-    const jump = () => {
-        if (sound.seeking || performance.now() - lastJump < 250) return;
-        lastJump = performance.now();
-        sound.currentTime = Math.max(0, want);
-    };
     const audible = want >= 0 && want < (sound.duration || Infinity);
-    if (video.paused || video.seeking || video.readyState < 3 || !audible) {
-        if (!sound.paused) sound.pause();
-        if (Math.abs(sound.currentTime - Math.max(0, want)) > 0.02 && !(want > sound.duration)) jump();
+    if (video.paused || video.seeking && beside.place || beside.place && !audible) {
+        for (const p of soundPlayers) if (!p.paused) p.pause();
+        video.playbackRate = 1;
+        beside.off = null;
+        beside.place &&= video.seeking;
+        const at = Math.max(0, want);
+        if (!sound.seeking && !(want > sound.duration) && !near(sound.currentTime, at, 0.005)) sound.currentTime = at;
         return;
     }
-    if (Math.abs(off) > 0.12) jump();
-    sound.playbackRate = Math.abs(off) < 0.015 || Math.abs(off) > 0.12 ? 1 : off < 0 ? 1.05 : 0.95;
-    if (sound.paused) sound.play().catch(() => { });
+    if (beside.place) { beside.place = false; if (!near(sound.currentTime, want, 0.05)) sound.currentTime = want; }
+    if (sound.paused) { // before its first moment, after its last, or just starting
+        video.playbackRate = 1;
+        // Playing a player that has ended would start it from the beginning.
+        if (!audible || (sound.ended && want > sound.duration - 0.5)) return;
+        if (!sound.seeking && !near(sound.currentTime, want, 0.1)) sound.currentTime = want;
+        sound.play().catch(() => { });
+        return;
+    }
+    followSound(now);
+    readySpare();
+}
+
+/** First move while playing: the second player waits a little ahead and starts when the video's own sound gets there. */
+function takeOver() {
+    if (sound.seeking || !sound.paused) return;
+    const ahead = sound.currentTime - video.currentTime;
+    if (ahead < -0.03 || ahead > 1) sound.currentTime = Math.min(video.currentTime + 0.4, sound.duration || Infinity);
+    else if (ahead < 0.03 && sound.readyState >= 3) sound.play().catch(() => { });
+}
+
+/** Keeps the silent picture in step with the sound. */
+function followSound(now) {
+    if (!running(sound)) { video.playbackRate = sound.ended ? 1 : 0; return; } // still loading: the picture waits
+    if (video.seeking || video.readyState < 3) { beside.off = null; return; }
+    const off = video.currentTime - (sound.currentTime + beside.shift);
+    if (beside.target != null) { // a jump landed
+        beside.lead = Math.max(0, Math.min(1.5, beside.lead - off));
+        beside.target = null;
+    }
+    if (off < -0.4 || off > 1) {
+        if (now - beside.sent > 300) sendPicture(sound.currentTime + beside.shift + beside.lead);
+        return;
+    }
+    // The players tell their time in small steps, so the difference is averaged.
+    beside.off = beside.off == null || Math.abs(off) > 0.1 ? off : beside.off + (off - beside.off) * 0.15;
+    const far = Math.abs(beside.off);
+    const rate = beside.off > 0.08 ? 0 : beside.off < -0.08 ? 1.5 : far > 0.015 ? (beside.off > 0 ? 0.95 : 1.05) : far < 0.005 ? 1 : video.playbackRate || 1;
+    if (video.playbackRate !== rate) video.playbackRate = rate;
+}
+function sendPicture(t) {
+    t = Math.max(0, Math.min(video.duration || Infinity, t));
+    video.currentTime = t;
+    beside.target = t; beside.sent = performance.now(); beside.off = null;
+}
+
+const PREROLL = 0.2;
+/** Gets the spare player running just before a cut, silently, so that it is there when the cut comes. */
+function readySpare() {
+    const t = playTime();
+    const segs = S.derived?.segments ?? [];
+    const i = segs.findIndex(s => t >= s.start && t < s.end);
+    const next = segs[i + 1];
+    const to = next && next.start - beside.shift;
+    if (i < 0 || !next || segs[i].end - t > 10 || to < 0 || to >= sound.duration) return;
+    const from = Math.max(0, to - PREROLL);
+    if (beside.primed !== from) { spare.pause(); spare.currentTime = from; beside.primed = from; }
+    else if (spare.paused && !spare.seeking && segs[i].end - t <= to - from + 0.05) spare.play().catch(() => { });
+}
+
+/** Goes on at `t`, the start of the next kept part. */
+function cutTo(t) {
+    if (!beside.on || !beside.heard || sound.paused) { video.currentTime = t; return; }
+    const to = t - beside.shift;
+    if (running(spare) && beside.primed != null && near(spare.currentTime, to, PREROLL + 0.1)) {
+        if (spare.currentTime < to) return; // a few milliseconds to go
+        [sound, spare] = [spare, sound];
+        muteOthers();
+        spare.pause();
+        beside.primed = null;
+        sendPicture(sound.currentTime + beside.shift + beside.lead);
+    } else { video.currentTime = t; beside.target = null; beside.place = true; }
 }
 // The page's clock stops in a background tab; the video ending there must still end the sound.
-for (const ev of ["pause", "ended", "emptied"]) video.addEventListener(ev, () => sound.pause());
+for (const ev of ["pause", "ended", "emptied"]) video.addEventListener(ev, () => { for (const p of soundPlayers) p.pause(); });
 
 // ---------- volume and even loudness ----------
 
@@ -472,12 +591,12 @@ function setVolume(v) {
  */
 function syncVolume() {
     const v = volumeNow();
-    video.volume = sound.volume = Math.min(1, v);
+    for (const player of [video, ...soundPlayers]) player.volume = Math.min(1, v);
     if (v > 1 && boost === null && !video.paused) {
         try {
             const ctx = new AudioContext();
             const gain = ctx.createGain();
-            for (const player of [video, sound]) ctx.createMediaElementSource(player).connect(gain);
+            for (const player of [video, ...soundPlayers]) ctx.createMediaElementSource(player).connect(gain);
             gain.connect(ctx.destination);
             boost = { ctx, gain };
         } catch {
@@ -894,10 +1013,10 @@ function highlightWord(t) {
 /** Live playback skips cut footage, so what you hear is the edit. */
 function tick() {
     if (S.mode === "live" && !video.paused && S.derived) {
-        const t = video.currentTime;
-        if (toOutput(S.derived.segments, t) == null) {
+        const t = playTime();
+        if (!video.seeking && toOutput(S.derived.segments, t) == null) {
             const next = S.derived.segments.find(s => s.start > t);
-            if (next) video.currentTime = next.start + 0.001;
+            if (next) cutTo(next.start + 0.001);
             else if (S.seq && S.item < S.seq.items.length - 1 && S.pendingSeek == null) selectItem(S.item + 1, { play: true });
             else video.pause();
         }
@@ -2009,7 +2128,7 @@ function clearPage() {
     clearTimeout(S.saveTimer);
     if (S.proj) setMode("live");
     Object.assign(S, { mode: "live", current: null, proj: null, edit: null, derived: null, seq: null, seqData: null, savedText: null, saveTimer: null, shiftDrag: null, wave: null, undo: [], redo: [], now: null, pendingSeek: null, pendingPlay: false });
-    for (const v of [video, outVideo, sound]) { v.pause(); v.removeAttribute("src"); v.load(); }
+    for (const v of [video, outVideo, ...soundPlayers]) { v.pause(); v.removeAttribute("src"); v.load(); }
     $("frame").hidden = true; $("empty").hidden = false;
     $("time").textContent = ""; $("log").textContent = "";
     history.replaceState(null, "", location.pathname);
