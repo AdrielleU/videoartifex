@@ -410,8 +410,8 @@ function setAudio(key, value) {
 }
 
 /**
- * Live playback of moved sound: the video is muted and a second player of the
- * same file is heard. That sound is never sped up, slowed down or pulled back
+ * Live playback of moved sound, and of videos with cuts: the video is muted and
+ * a second player of the same file is heard. That sound is never sped up, slowed down or pulled back
  * into step, as all of that can be heard: the silent picture follows it instead.
  * At a cut a third player, already running at the other side, takes over.
  */
@@ -426,7 +426,9 @@ const beside = {
     off: null, // how far the picture is ahead of the sound, averaged
     lead: 0.1, sent: 0, // how far ahead to aim, as a jump of the picture takes time
     primed: null, // where the spare player waits
+    refused: false, // the browser doesn't let it play (some phones)
 };
+const startSound = p => p.play().catch(e => { if (e.name === "NotAllowedError") beside.refused = true; });
 const running = p => !p.paused && !p.seeking && !p.ended && p.readyState >= 3;
 const near = (a, b, by) => a != null && b != null && Math.abs(a - b) < by;
 /** The picture is on its way to a place it was not sent to by followSound(). */
@@ -457,8 +459,9 @@ function syncSound() {
     if (clip !== beside.clip) { beside.clip = clip; beside.shift = wanted; beside.place = true; beside.primed = null; }
     // Dragged: the picture moves once the slider rests.
     else if (beside.shift !== wanted && (video.paused || now - beside.since > 200)) { beside.shift = wanted; beside.off = null; beside.primed = null; }
-    // Moved back to 0 while playing: the picture's own sound takes over at the next pause.
-    if (!usable || (!beside.shift && (video.paused || !beside.on || beside.place))) return stopBeside();
+    // Without a move or a cut the video's own sound will do. If it was in use, it goes on until the next pause.
+    const needed = beside.shift !== 0 || (S.derived?.segments.length > 1 && !beside.refused);
+    if (!usable || (!needed && (beside.refused || video.paused || !beside.on || beside.place))) return stopBeside();
 
     const shift = beside.shift;
     const src = video.getAttribute("src");
@@ -489,7 +492,7 @@ function syncSound() {
         // Playing a player that has ended would start it from the beginning.
         if (!audible || (sound.ended && want > sound.duration - 0.5)) return;
         if (!sound.seeking && !near(sound.currentTime, want, 0.1)) sound.currentTime = want;
-        sound.play().catch(() => { });
+        startSound(sound);
         return;
     }
     followSound(now);
@@ -501,7 +504,7 @@ function takeOver() {
     if (sound.seeking || !sound.paused) return;
     const ahead = sound.currentTime - video.currentTime;
     if (ahead < -0.03 || ahead > 1) sound.currentTime = Math.min(video.currentTime + 0.4, sound.duration || Infinity);
-    else if (ahead < 0.03 && sound.readyState >= 3) sound.play().catch(() => { });
+    else if (ahead < 0.03 && sound.readyState >= 3) startSound(sound);
 }
 
 /** Keeps the silent picture in step with the sound. */
@@ -540,7 +543,7 @@ function readySpare() {
     if (i < 0 || !next || segs[i].end - t > 10 || to < 0 || to >= sound.duration) return;
     const from = Math.max(0, to - PREROLL);
     if (beside.primed !== from) { spare.pause(); spare.currentTime = from; beside.primed = from; }
-    else if (spare.paused && !spare.seeking && segs[i].end - t <= to - from + 0.05) spare.play().catch(() => { });
+    else if (spare.paused && !spare.seeking && segs[i].end - t <= to - from + 0.05) startSound(spare);
 }
 
 /** Goes on at `t`, the start of the next kept part. */
