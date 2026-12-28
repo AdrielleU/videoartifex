@@ -58,6 +58,20 @@ test("moved sound lands where it should, both ways, with and without cuts", { sk
     }
 });
 
+test("the sound can be moved as far as the video is long, so a clip can use any part of it", { skip }, async () => {
+    ff(["-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=60", "-f", "lavfi", "-i", "aevalsrc='0.5*sin(2*PI*1000*t)*between(t,50,50.2)':s=48000:d=60", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", join(dir, "long.mp4")]);
+    const far = (offset: number, extra = {}) => render(edit("far", { input: "long.mp4", audio: { offset }, ...extra }));
+    near(beeps((await far(-45)).output), [5]);
+    near(beeps((await far(-45, { keep: [{ start: 3, end: 8 }] })).output), [2]);
+    near(beeps((await far(59)).output), []);
+    for (const offset of [60, -61]) await assert.rejects(far(offset), /past the end of the video/);
+
+    // Split in two, with the far end of the sound under the first part.
+    const file = join(dir, "far.sequence.json");
+    writeFileSync(file, JSON.stringify({ version: 1, kind: "sequence", items: [{ input: "long.mp4", keep: [{ start: 0, end: 4 }], audio: { offset: -48 } }, { input: "long.mp4", keep: [{ start: 48, end: 52 }] }] }));
+    near(beeps((await renderSequence(file)).output), [2, 6]);
+});
+
 test("in a sequence each clip moves its own sound, and the next clip stays in place", { skip }, async () => {
     const file = join(dir, "both.sequence.json");
     writeFileSync(file, JSON.stringify({ version: 1, kind: "sequence", items: [{ input: "a.mp4", audio: { offset: -2 } }, { input: "a.mp4" }, { input: "a.mp4", audio: { offset: 1 } }] }));

@@ -114,6 +114,9 @@ export async function render(specFile: string, opts: RenderOptions = {}): Promis
 
     const zooms = opts.placedZooms ?? zoomsToOutput(spec.zooms ?? [], segments);
     const audioOffset = spec.audio?.offset ?? 0;
+    if (media.hasAudio && Math.abs(audioOffset) >= media.duration) {
+        throw new Error(`audio.offset moves the sound by ${audioOffset} s, past the end of the video (${media.duration.toFixed(1)} s)`);
+    }
     const { dir: tmp, remove } = tempDir("videoartifex-");
     try {
         let captionCount = 0;

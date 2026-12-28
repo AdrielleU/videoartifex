@@ -179,8 +179,9 @@ test("graph wires cuts, zoom, padding and captions in order", () => {
 test("moved sound: checked, shifted before the cuts, and followed by captions and the plan", () => {
     const ok = { version: 1, input: "a.mp4", audio: { offset: -10 } };
     assert.equal(validateSpec(ok).audio?.offset, -10);
-    for (const offset of [10.01, -11, "1", NaN]) assert.throws(() => validateSpec({ ...ok, audio: { offset } }), /audio\.offset/);
-    assert.throws(() => validateSequence({ version: 1, kind: "sequence", items: [{ input: "a.mp4", audio: { offset: 11 } }] }), /items\[0\].*audio\.offset/);
+    assert.equal(validateSpec({ ...ok, audio: { offset: 1800.5 } }).audio?.offset, 1800.5);
+    for (const offset of ["1", NaN, Infinity]) assert.throws(() => validateSpec({ ...ok, audio: { offset } }), /audio\.offset/);
+    assert.throws(() => validateSequence({ version: 1, kind: "sequence", items: [{ input: "a.mp4", audio: { offset: "11" } }] }), /items\[0\].*audio\.offset/);
 
     const g = (audioOffset: number) => buildGraph({ segments: buildTimeline(undefined, 5, 30), fps: 30, vw: 64, vh: 36, width: 64, height: 36, zoom: null, assFile: null, hasAudio: true, audioOffset });
     assert.match(g(0.5), /adelay=delays=24000S:all=1,asetnsamples/);

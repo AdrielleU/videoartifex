@@ -24,8 +24,8 @@ export interface Focus {
 
 export interface AudioSpec {
     /**
-     * Seconds the sound is moved against the picture, -10..10. Positive plays it
-     * later. Cuts and zooms stay with the picture, captions move with the sound.
+     * Seconds the sound is moved against the picture, by less than the length of the
+     * video. Positive plays it later. Cuts and zooms stay with the picture, captions move with the sound.
      */
     offset?: number;
     /** Loudness of the sound, 0..4: 1 leaves it as it is, 0 is silent. Applied after `normalize`. */
@@ -34,8 +34,6 @@ export interface AudioSpec {
     normalize?: boolean;
 }
 
-/** The furthest the sound can be moved, each way. */
-export const MAX_AUDIO_OFFSET = 10;
 export const MAX_VOLUME = 4;
 
 export interface Range {
@@ -172,8 +170,8 @@ export function validateSpec(data: unknown): EditSpec {
     if (data.audio !== undefined) {
         const a = data.audio;
         if (!isObj(a)) throw new SpecError(`"audio" must be an object`);
-        if (a.offset !== undefined && !(isNum(a.offset) && Math.abs(a.offset) <= MAX_AUDIO_OFFSET)) {
-            throw new SpecError(`audio.offset must be -${MAX_AUDIO_OFFSET}..${MAX_AUDIO_OFFSET} seconds`);
+        if (a.offset !== undefined && !isNum(a.offset)) {
+            throw new SpecError("audio.offset must be a number of seconds");
         }
         if (a.volume !== undefined && !(isNum(a.volume) && a.volume >= 0 && a.volume <= MAX_VOLUME)) {
             throw new SpecError(`audio.volume must be 0..${MAX_VOLUME} (1 = unchanged)`);

@@ -35,7 +35,7 @@ Run it as `videoartifex` if it's on PATH, otherwise `npx -y videoartifex`. Run
      typical, zooms must not overlap. Auto-zoom is a heuristic; drop zooms on
      unimportant moments and add zooms where the narration points at something
      ("click Settings", "this button").
-   - Voice and lips don't match: set `audio.offset` (seconds, -10..10, positive
+   - Voice and lips don't match: set `audio.offset` (seconds, positive
      plays the sound later), then plan again so pauses are cut where they are heard.
    - To check a zoom target, snapshot frames with a grid and look at them:
      ```bash

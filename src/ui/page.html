@@ -90,6 +90,9 @@ a.dl:hover { color: var(--accent); background: var(--line); }
 .card .row { margin: 3px 0; }
 .card .row label { min-width: 0; }
 .card input[type=number] { width: 62px; }
+.steps { gap: 4px; }
+.steps button { flex: 1; padding-inline: 2px; }
+.steps + .row input[type=number] { width: 92px; }
 table { width: 100%; border-collapse: collapse; }
 td { padding: 3px 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 td button { padding: 1px 6px; }
@@ -375,13 +378,14 @@ function restoreRange(a, b) {
 
 // ---------- moving the sound ----------
 
-const MAX_SHIFT = 10;
+/** The furthest the sound can go, each way: a moment of it must stay in the video. */
+const maxShift = () => Math.max(0, Math.floor((S.proj.media.duration - 0.1) * 100) / 100);
 
 /** Seconds the sound plays later (+) or earlier (-) than the picture, including a drag in progress. */
 function shiftNow() { return S.shiftDrag ?? S.edit?.audio?.offset ?? 0; }
 const canShift = () => !!S.proj?.media.hasAudio && !S.proj.editError;
-const clampShift = v => Math.round(Math.max(-MAX_SHIFT, Math.min(MAX_SHIFT, v)) * 100) / 100 || 0;
-const shiftText = v => v ? `Sound ${Math.abs(v).toFixed(2)} s ${v > 0 ? "later" : "earlier"}` : "Sound not moved";
+const clampShift = v => Math.round(Math.max(-maxShift(), Math.min(maxShift(), v)) * 100) / 100 || 0;
+const shiftText = v => v ? `Sound ${Math.abs(v).toFixed(2)} s${Math.abs(v) >= 60 ? ` (${Math.floor(Math.abs(v) / 60)} min ${Math.floor(Math.abs(v) % 60)} s)` : ""} ${v > 0 ? "later" : "earlier"}` : "Sound not moved";
 
 /** Shows and plays a shift while it is being dragged, without saving it yet. */
 function tryShift(v) {
@@ -458,7 +462,11 @@ function syncSound() {
     const clip = `${clipKey()} ${video.getAttribute("src")}`;
     if (clip !== beside.clip) { beside.clip = clip; beside.shift = wanted; beside.place = true; beside.primed = null; }
     // Dragged: the picture moves once the slider rests.
-    else if (beside.shift !== wanted && (video.paused || now - beside.since > 200)) { beside.shift = wanted; beside.off = null; beside.primed = null; }
+    else if (beside.shift !== wanted && (video.paused || now - beside.since > 200)) {
+        // Far away it is another part of the sound that is wanted here, so the picture stays and the sound goes.
+        if (Math.abs(wanted - beside.shift) > 5) beside.place = true;
+        beside.shift = wanted; beside.off = null; beside.primed = null;
+    }
     // Without a move or a cut the video's own sound will do. If it was in use, it goes on until the next pause.
     const needed = beside.shift !== 0 || (S.derived?.segments.length > 1 && !beside.refused);
     if (!usable || (!needed && (beside.refused || video.paused || !beside.on || beside.place))) return stopBeside();
@@ -1272,6 +1280,7 @@ function drawTimeline() {
 }
 
 let dragging = false;
+const FINE_DRAG = 80; // pixels
 let grab = null; // the sound track being dragged: where it was taken, and the shift it had
 const onSound = e => e.offsetY >= ROWS.audio[0] && e.offsetY < ROWS.audio[0] + ROWS.audio[1] && canShift();
 tl.addEventListener("pointerdown", e => {
@@ -1292,9 +1301,14 @@ tl.addEventListener("pointermove", e => {
     if (!grab) { tl.style.cursor = S.proj && onSound(e) ? "ew-resize" : ""; return; }
     if (!grab.moved && Math.abs(e.offsetX - grab.start) < 3) return;
     grab.moved = true;
-    // The sound follows the pointer. On a long video 1 pixel would be too coarse a step; Shift makes it finer still.
-    const step = Math.min(tlT(1) - tlT(0), 0.04) / (e.shiftKey ? 5 : 1);
-    grab.shift = Math.max(-MAX_SHIFT, Math.min(MAX_SHIFT, grab.shift + (e.offsetX - grab.x) * step));
+    // On a long video 1 pixel is seconds: too coarse to match lips. So the first bit of a drag goes in small steps
+    // (Shift: smaller still, all the way), and past that the sound keeps up with the pointer, as far as you like.
+    const pixel = tlT(1) - tlT(0), fine = Math.min(pixel, 0.04) / (e.shiftKey ? 5 : 1);
+    const travel = x => {
+        const d = Math.abs(x - grab.start), near = e.shiftKey ? d : Math.min(d, FINE_DRAG);
+        return Math.sign(x - grab.start) * (near * fine + (d - near) * pixel);
+    };
+    grab.shift = Math.max(-maxShift(), Math.min(maxShift(), grab.shift + travel(e.offsetX) - travel(grab.x)));
     grab.x = e.offsetX;
     tryShift(grab.shift);
 });
@@ -1554,7 +1568,9 @@ function audioPane() {
     if (!S.proj.media.hasAudio) return el("p", { className: "hint", textContent: "This video has no sound." });
     const v = shiftNow();
     const step = d => el("button", { textContent: `${d > 0 ? "+" : "−"}${Math.abs(d)}`, title: `${Math.abs(d)} s ${d > 0 ? "later" : "earlier"}`, onclick: () => setShift(shiftNow() + d) });
-    const reach = Math.abs(v) > 3 ? MAX_SHIFT : 3; // short, so it stays precise; the box and the track go further
+    // Short, so it stays precise. At its end it gets longer.
+    const reach = Math.min(maxShift(), [3, 10, 60, 600].find(r => Math.abs(v) < r) ?? Infinity);
+    const reachText = reach >= 60 ? `${Math.floor(reach / 60)} min` : `${Math.floor(reach)} s`;
     const slider = el("input", { id: "shift", type: "range", min: -reach, max: reach, step: 0.01, value: v });
     slider.oninput = () => tryShift(Number(slider.value));
     slider.onchange = () => setShift(Number(slider.value));
@@ -1563,11 +1579,12 @@ function audioPane() {
             el("div", { id: "shiftnow", textContent: shiftText(v) }),
             slider,
             el("div", { className: "row", style: "justify-content:space-between" },
-                el("span", { className: "hint", textContent: `${reach} s earlier` }), el("span", { className: "hint", textContent: `${reach} s later` })),
-            el("div", { className: "row" }, step(-0.1), step(-0.01), num(v, setShift, { step: 0.01, min: -MAX_SHIFT, max: MAX_SHIFT }), step(0.01), step(0.1),
+                el("span", { className: "hint", textContent: `${reachText} earlier` }), el("span", { className: "hint", textContent: `${reachText} later` })),
+            el("div", { className: "row steps" }, step(-1), step(-0.1), step(-0.01), step(0.01), step(0.1), step(1)),
+            el("div", { className: "row" }, num(v, setShift, { step: 0.01, min: -maxShift(), max: maxShift() }), el("span", { className: "hint", textContent: "seconds" }),
                 el("button", { textContent: "Reset", disabled: !v, onclick: () => setShift(0) })),
         ),
-        el("p", { className: "hint", textContent: `Or drag the sound track on the timeline (hold Shift for small steps). Play the video while you move it, and stop when lips and voice match. For up to ${MAX_SHIFT} s, type it in the box.` }),
+        el("p", { className: "hint", textContent: `Or drag the sound track on the timeline, as far as you like: it starts slowly and then keeps up with the mouse (hold Shift for small steps). To match lips and voice, play the video while you move it. You can also type the seconds in the box.` }),
         el("p", { className: "hint", textContent: "If the sound is all you change, the export keeps the picture exactly as it is and is done much faster." }),
         el("p", { className: "hint", textContent: "Captions move with the sound. Cuts and zooms stay with the picture: if pauses were cut before you moved the sound, click Auto plan again. It keeps the sound where you put it." }),
         ...volumeCards(),
