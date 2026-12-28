@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { analyze, sidecar } from "./analyze/index.ts";
 import { detectBeats, snapToBeat, validateBeats, type Beats } from "./analyze/beats.ts";
+import { tempDir } from "./cleanup.ts";
 import { checkFfmpeg, ffmpegMajor } from "./ffmpeg.ts";
 import { snapshot } from "./frames.ts";
 import { plan, type Analysis, type PlanOptions } from "./plan.ts";
-import { loadSpec, render, type RenderResult } from "./render.ts";
+import { keptSettings, loadSpec, render, type RenderResult } from "./render.ts";
 import { DEFAULT_PORT, startUi } from "./ui/server.ts";
 import { assemble } from "./assemble.ts";
 import { loadSequence, renderSequence } from "./sequence.ts";
@@ -135,8 +135,8 @@ async function doAnalyze(video: string, v: Values) {
 }
 
 function doPlan(analysisFile: string, analysis: Analysis, v: Values, out?: string): string {
-    const spec = plan(analysis, planOptions(v));
     const file = out ?? sidecar(resolve(dirname(analysisFile), analysis.input), "edit.json");
+    const spec = plan(analysis, { ...planOptions(v), kept: keptSettings(file) });
     writeFileSync(file, JSON.stringify(spec, null, 2) + "\n");
     const kept = spec.keep?.reduce((n, r) => n + r.end - r.start, 0) ?? analysis.media.duration;
     log(`plan: keep ${kept.toFixed(1)} of ${analysis.media.duration.toFixed(1)} s, ${spec.zooms?.length ?? 0} zooms, captions ${spec.captions ? "on" : "off"}`);
@@ -198,7 +198,14 @@ function describeSequence(seq: SequenceSpec) {
     }
 }
 
+let closeUi: (() => void) | undefined;
+
 async function main() {
+    // Exit on these explicitly, so src/cleanup.ts gets its turn. As PID 1 in a container Node also
+    // ignores them by default: `docker stop` would wait for its timeout and then SIGKILL.
+    for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+        process.once(sig, () => { closeUi?.(); process.exit(closeUi ? 0 : 130); });
+    }
     const { values: v, positionals } = parseArgs({ options: opts, allowPositionals: true, strict: true });
     const [cmd, arg] = positionals;
     if (v.help || !cmd) {
@@ -306,13 +313,13 @@ async function main() {
             if (v.output && VIDEO_EXT.has(extname(v.output).toLowerCase())) {
                 // A new clip, not an edit: render from a throwaway edit file. Leaving one next to
                 // the clip as <clip>.edit.json would read as the clip's own edit.
-                const tmp = mkdtempSync(join(tmpdir(), "videoartifex-trim-"));
+                const { dir: tmp, remove } = tempDir("videoartifex-trim-");
                 try {
                     const editFile = join(tmp, "trim.edit.json");
                     writeFileSync(editFile, JSON.stringify({ version: 1, input: resolve(video), keep: [{ start: r3(from), end: r3(to) }] }));
                     report(await render(editFile, { output: v.output, onProgress: progress() }));
                 } finally {
-                    rmSync(tmp, { recursive: true, force: true });
+                    remove();
                 }
                 break;
             }
@@ -354,11 +361,7 @@ async function main() {
             const { url, close } = await startUi({ dir, port, host: v.host, log }).catch((e: NodeJS.ErrnoException) => {
                 throw e.code === "EADDRINUSE" ? new Error(`port ${port} is in use; pick another with --port`) : e;
             });
-            // Exit on SIGTERM/SIGINT explicitly: as PID 1 in a container, Node ignores them
-            // by default, so `docker stop` would wait for its timeout and then SIGKILL.
-            for (const sig of ["SIGTERM", "SIGINT"] as const) {
-                process.once(sig, () => { close(); process.exit(0); });
-            }
+            closeUi = close;
             log(`VideoArtifex UI for ${resolve(dir)}`);
             log(`open ${url}  (Ctrl+C to stop)`);
             break;

@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { extname, join } from "node:path";
-import { run } from "../ffmpeg.ts";
+import { tempDir } from "../cleanup.ts";
+import { FROM_START, run } from "../ffmpeg.ts";
 import { runPython } from "../python.ts";
 import { validateTranscript, type Transcript, type Word } from "../spec.ts";
 
@@ -9,6 +9,8 @@ export interface TranscribeOptions {
     /** Whisper model: tiny, base, small, medium, large-v3. Default base. */
     model?: string;
     language?: string;
+    /** Print nothing: what goes wrong is in the error only. */
+    quiet?: boolean;
 }
 
 /**
@@ -17,17 +19,17 @@ export interface TranscribeOptions {
  * first use.
  */
 export async function transcribe(video: string, outFile: string, opts: TranscribeOptions = {}): Promise<Transcript> {
-    const dir = mkdtempSync(join(tmpdir(), "videoartifex-"));
+    const { dir, remove } = tempDir("videoartifex-");
     try {
         const wav = join(dir, "audio.wav");
-        await run(["-y", "-i", video, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav]);
+        await run(["-y", "-i", video, "-vn", ...FROM_START, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav]);
         const args = [wav, outFile, "--model", opts.model ?? "base"];
         if (opts.language) args.push("--language", opts.language);
         await runPython("faster-whisper", "transcribe.py", args,
             "Transcription needs faster-whisper. Install uv (https://docs.astral.sh/uv/) " +
-            "or `pip install faster-whisper`, or pass an existing transcript with --transcript (JSON, SRT or VTT).");
+            "or `pip install faster-whisper`, or pass an existing transcript with --transcript (JSON, SRT or VTT).", opts.quiet);
     } finally {
-        rmSync(dir, { recursive: true, force: true });
+        remove();
     }
     return validateTranscript(JSON.parse(readFileSync(outFile, "utf8")));
 }

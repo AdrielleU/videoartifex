@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { run } from "../ffmpeg.ts";
+import { tempDir } from "../cleanup.ts";
+import { FROM_START, run } from "../ffmpeg.ts";
 import { runPython } from "../python.ts";
 
 export interface Beat {
@@ -25,14 +25,14 @@ export function validateBeats(data: unknown): Beats {
 
 /** Tracks beats with librosa and writes them to `outFile`. */
 export async function detectBeats(video: string, outFile: string): Promise<Beats> {
-    const dir = mkdtempSync(join(tmpdir(), "videoartifex-"));
+    const { dir, remove } = tempDir("videoartifex-");
     try {
         const wav = join(dir, "audio.wav");
-        await run(["-y", "-i", video, "-vn", "-ac", "1", "-ar", "22050", "-c:a", "pcm_s16le", wav]);
+        await run(["-y", "-i", video, "-vn", ...FROM_START, "-ac", "1", "-ar", "22050", "-c:a", "pcm_s16le", wav]);
         await runPython("librosa", "beats.py", [wav, outFile],
             "Beat detection needs librosa. Install uv (https://docs.astral.sh/uv/) or `pip install librosa`.");
     } finally {
-        rmSync(dir, { recursive: true, force: true });
+        remove();
     }
     return validateBeats(JSON.parse(readFileSync(outFile, "utf8")));
 }

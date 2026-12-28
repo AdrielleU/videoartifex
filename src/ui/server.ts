@@ -1,16 +1,18 @@
-import { createReadStream, createWriteStream, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, watch, writeFileSync, type ReadStream } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { analyze, sidecar } from "../analyze/index.ts";
 import { assemble } from "../assemble.ts";
-import { probe, runRaw } from "../ffmpeg.ts";
-import { renderSequence, sequenceStem } from "../sequence.ts";
+import { FROM_START, probe, runRaw } from "../ffmpeg.ts";
+import { combine, renderSequence, sequenceStem } from "../sequence.ts";
 import { plan, type Analysis, type PlanOptions } from "../plan.ts";
-import { render } from "../render.ts";
+import { keptSettings, render } from "../render.ts";
 import { validateSequence, validateSpec, type SequenceSpec } from "../spec.ts";
 import { loadTranscript } from "../analyze/transcribe.ts";
+import { clipsOf, deleteFiles, listFiles, renameFiles, workNames } from "./files.ts";
 
 export const DEFAULT_PORT = 17211;
 
@@ -18,26 +20,28 @@ export interface UiOptions {
     dir: string;
     port?: number;
     host?: string;
+    /** What the program itself prints. Never pass it a file name: those are for the page only. */
     log?: (msg: string) => void;
 }
 
-const VIDEO = new Set([".mp4", ".mov", ".mkv", ".webm", ".m4v"]);
+export const VIDEO = new Set([".mp4", ".mov", ".mkv", ".webm", ".m4v"]);
 const TYPES: Record<string, string> = {
     ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
     ".mkv": "video/x-matroska", ".png": "image/png", ".json": "application/json",
     ".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8",
 };
 /** Pure modules the page imports, so its live preview uses the renderer's own math. */
-const LIBS = new Set(["timeline", "zoom", "captions"]);
+const LIBS = new Set(["timeline", "zoom", "captions", "splice"]);
 const SRC_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 const LIB_EXT = extname(fileURLToPath(import.meta.url));
 
 const PAGE_FILE = join(dirname(fileURLToPath(import.meta.url)), "page.html");
 
-const isOutput = (name: string) => /\.(edited|preview)\.mp4$/.test(name);
-const isSequenceFile = (name: string) => name.endsWith(".sequence.json");
+export const isOutput = (name: string) => /\.(edited|preview)\.mp4$/.test(name);
+export const isSequenceFile = (name: string) => name.endsWith(".sequence.json");
 const SCRIPT = new Set([".md", ".txt"]);
 const stem = (name: string) => basename(name, extname(name));
+const ACTIONS = new Set(["analyze", "plan", "auto", "preview", "render", "assemble"]);
 
 interface Job {
     video: string;
@@ -59,6 +63,9 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
     const log = opts.log ?? (() => { });
     const clients = new Set<ServerResponse>();
     let job: Job | null = null;
+    /** The clips the job works on, next to `job.video` itself. */
+    let jobClips: string[] = [];
+    const busy = () => new Set(job && !job.done ? [job.video, ...workNames(job.video), ...jobClips] : []);
 
     const send = (data: unknown) => {
         const msg = `data: ${JSON.stringify(data)}\n\n`;
@@ -185,10 +192,42 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
         writeFileSync(join(dir, name), JSON.stringify(data, null, 2) + "\n");
     }
 
+    /**
+     * Joins videos into a new sequence file, without analyzing them. Nothing is
+     * ever replaced: a name that is in use, also by a video or a render the
+     * new one would write over, gets a number.
+     */
+    function combineVideos(body: { videos?: unknown; name?: unknown }) {
+        const videos = body.videos;
+        if (!Array.isArray(videos) || !videos.length || !videos.every(v => typeof v === "string")) throw new HttpError(400, "pick at least one video");
+        for (const v of videos) {
+            file(v);
+            if (!VIDEO.has(extname(v).toLowerCase())) throw new HttpError(400, `${v} is not a video`);
+        }
+        const wanted = (typeof body.name === "string" ? body.name : "").replace(/\.sequence\.json$/, "").replace(/[\x00-\x1f/\\]/g, "").trim();
+        if (wanted.startsWith(".")) throw new HttpError(400, "a name can't start with a dot");
+        const base = wanted || (videos.length === 1 ? `${stem(videos[0]!)}-combined` : "combined");
+        const used = new Set(readdirSync(dir).map(n => n.replace(/\.(sequence\.json|(edited|preview)\.mp4)$/, "")).concat(listVideos().map(v => stem(v.name))));
+        let free = base;
+        for (let i = 2; used.has(free); i++) free = `${base}-${i}`;
+        const { sequence: seq, ignored } = combine(dir, videos);
+        const name = `${free}.sequence.json`;
+        writeFileSync(join(dir, name), JSON.stringify(seq, null, 2) + "\n", { flag: "wx" });
+        log(`combined ${videos.length} videos`);
+        return { name, ignored };
+    }
+
     const thumbs = new Map<string, Buffer>();
-    async function thumb(res: ServerResponse, name: string, t: number) {
+    async function thumb(req: IncomingMessage, res: ServerResponse, name: string, t: number) {
         const p = file(name);
         const key = `${p}@${t.toFixed(2)}@${statSync(p).mtimeMs}`;
+        // A name can mean another video after a delete or rename, so the browser asks each time.
+        const headers = { "Cache-Control": "no-cache", ETag: `"${Buffer.from(key).toString("base64url")}"` };
+        if (req.headers["if-none-match"] === headers.ETag) {
+            res.writeHead(304, headers);
+            res.end();
+            return;
+        }
         let img = thumbs.get(key);
         if (!img) {
             const chunks: Buffer[] = [];
@@ -197,8 +236,23 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
             if (thumbs.size > 500) thumbs.clear();
             thumbs.set(key, img);
         }
-        res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "max-age=3600" });
+        res.writeHead(200, { "Content-Type": "image/jpeg", ...headers });
         res.end(img);
+    }
+
+    /** Loudness of the sound, PEAK_RATE values a second (0..255), for the waveform on the timeline. */
+    const waves = new Map<string, Promise<string>>();
+    function peaks(name: string): Promise<string> {
+        const p = file(name);
+        const key = `${p}@${statSync(p).mtimeMs}`;
+        let wave = waves.get(key);
+        if (!wave) {
+            wave = measurePeaks(p);
+            wave.catch(() => waves.delete(key));
+            if (waves.size > 50) waves.clear();
+            waves.set(key, wave);
+        }
+        return wave;
     }
 
     /**
@@ -279,6 +333,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
 
     function startJob(name: string, action: string, planOpts: JobBody) {
         if (job && !job.done) throw new HttpError(409, `busy: ${job.action} ${job.video}`);
+        if (!ACTIONS.has(action)) throw new HttpError(400, "unknown action");
         if (action === "assemble") {
             if (!isSequenceFile(name) || name !== basename(name)) throw new HttpError(400, "name must end in .sequence.json");
             if (!planOpts.videos?.length) throw new HttpError(400, "pick at least one video");
@@ -299,9 +354,10 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
         }
         const j: Job = { video: name, action, progress: 0, log: [], done: false };
         job = j;
+        jobClips = action === "assemble" ? planOpts.videos!.map(n => basename(n)) : isSequenceFile(name) ? clipsOf(dir, name) : [];
+        const began = Date.now();
         const say = (msg: string) => {
             j.log.push(msg);
-            log(`[${name}] ${msg}`);
             send({ type: "job", job: j });
         };
         const onProgress = (f: number) => {
@@ -311,7 +367,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
         };
 
         const writePlan = (analysis: Analysis) => {
-            const spec = plan(analysis, planOpts);
+            const spec = plan(analysis, { ...planOpts, kept: keptSettings(sidecar(video, "edit.json")) });
             writeFileSync(sidecar(video, "edit.json"), JSON.stringify(spec, null, 2) + "\n");
             say(`planned: ${spec.keep?.length ?? 1} kept ranges, ${spec.zooms?.length ?? 0} zooms, captions ${spec.captions ? "on" : "off"}`);
         };
@@ -322,6 +378,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
 
         (async () => {
             say(`${action} started`);
+            log(`${action} started`);
             if (action === "assemble") {
                 const { sequence: seq } = await assemble({
                     ...planOpts,
@@ -329,6 +386,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
                     script: planOpts.script ? join(dir, planOpts.script) : undefined,
                     out: video,
                     log: say,
+                    quiet: true,
                 });
                 writeFileSync(video, JSON.stringify(seq, null, 2) + "\n");
                 say(`planned ${seq.items.length} clips${seq.unmatched?.length ? `, ${seq.unmatched.length} script lines not found` : ""}`);
@@ -341,15 +399,15 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
             }
             switch (action) {
                 case "analyze":
-                    await analyze(video, { log: say, noTranscript: planOpts.captions === false });
+                    await analyze(video, { quiet: true, log: say, noTranscript: planOpts.captions === false });
                     break;
                 case "plan": {
                     const a = readJson(sidecar(video, "analysis.json")) as Analysis | undefined;
-                    writePlan(a ?? (await analyze(video, { log: say })).analysis);
+                    writePlan(a ?? (await analyze(video, { quiet: true, log: say })).analysis);
                     break;
                 }
                 case "auto":
-                    writePlan((await analyze(video, { log: say, noTranscript: planOpts.captions === false })).analysis);
+                    writePlan((await analyze(video, { quiet: true, log: say, noTranscript: planOpts.captions === false })).analysis);
                     await doRender(false);
                     break;
                 case "preview":
@@ -357,7 +415,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
                     // A fresh upload has no edit yet: plan one (analyzing if needed) so render just works.
                     if (!existsSync(sidecar(video, "edit.json"))) {
                         const a = readJson(sidecar(video, "analysis.json")) as Analysis | undefined;
-                        writePlan(a ?? (await analyze(video, { log: say })).analysis);
+                        writePlan(a ?? (await analyze(video, { quiet: true, log: say })).analysis);
                     }
                     await doRender(action === "preview");
                     break;
@@ -365,7 +423,10 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
                     throw new Error(`unknown action ${action}`);
             }
         })()
+            .then(() => log(`${action} done in ${((Date.now() - began) / 1000).toFixed(1)} s`))
             .catch((e: Error) => {
+                // The message can hold file names and ffmpeg's output, so it goes to the page only.
+                log(`${action} failed`);
                 j.error = e.message;
                 say(`error: ${e.message}`);
             })
@@ -392,12 +453,15 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
         const tmp = join(dir, `.upload-${process.pid}-${Date.now()}-${final}`);
         try {
             await pipeline(req, createWriteStream(tmp));
+            // The name may have been taken while the file came in, by a rename for example.
+            for (let i = 2; existsSync(join(dir, final)); i++) final = `${stem(name)}-${i}${extname(name)}`;
             renameSync(tmp, join(dir, final));
         } catch (e) {
             rmSync(tmp, { force: true });
+            log("upload failed");
             throw e;
         }
-        log(`uploaded ${final}`);
+        log("upload done");
         return final;
     }
 
@@ -409,7 +473,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
         if (download) headers["Content-Disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(basename(p))}`;
         if (!range) {
             res.writeHead(200, { ...headers, "Content-Length": size });
-            createReadStream(p).pipe(res);
+            sendFile(createReadStream(p), res);
             return;
         }
         // Video elements seek with byte ranges.
@@ -423,7 +487,26 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
             return;
         }
         res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": end - start + 1 });
-        createReadStream(p, { start, end }).pipe(res);
+        sendFile(createReadStream(p, { start, end }), res);
+    }
+
+    /** Every open page hears of it at once, so none goes on saving to the old name. */
+    function remove(name: string, what: string | null) {
+        const deleted = deleteFiles(dir, name, what, busy());
+        if (what === "all" && job?.video === name) job = null;
+        const event = { type: "deleted", id: randomUUID(), name, what, deleted };
+        send(event);
+        log("delete done");
+        return event;
+    }
+
+    function rename(from: string, to: string) {
+        const { names, kept } = renameFiles(dir, from, to, busy());
+        if (job?.video === from) job.video = to;
+        const event = { type: "renamed", id: randomUUID(), from, to, names, kept };
+        send(event);
+        log("rename done");
+        return event;
     }
 
     async function lib(res: ServerResponse, name: string) {
@@ -438,7 +521,26 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
         res.end(code);
     }
 
+    const loopback = isLoopback(opts.host ?? "127.0.0.1");
+
+    /**
+     * There is no login, so other websites open in the same browser must not get to act here: no
+     * changes asked for by another site's page, and on a local-only server no other host name (a
+     * site can point its own name at 127.0.0.1 to look like this page).
+     */
+    function refuseOtherSites(req: IncomingMessage) {
+        const host = req.headers.host ?? "";
+        if (loopback && !isLoopback(hostName(host))) throw new HttpError(403, "open this page as http://localhost");
+        if (req.method === "GET" || req.method === "HEAD") return;
+        const { origin } = req.headers;
+        const site = req.headers["sec-fetch-site"];
+        if ((origin !== undefined && hostName(origin.replace(/^https?:\/\//, "")) !== hostName(host)) || (site !== undefined && site !== "same-origin" && site !== "none")) {
+            throw new HttpError(403, "refused: asked for by another website");
+        }
+    }
+
     async function handle(req: IncomingMessage, res: ServerResponse) {
+        refuseOtherSites(req);
         const url = new URL(req.url ?? "/", "http://localhost");
         const path = url.pathname;
         const v = url.searchParams.get("v");
@@ -459,10 +561,17 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
         } else if (req.method === "GET" && path === "/api/sequence") {
             json(sequence(url.searchParams.get("s") ?? ""));
         } else if (req.method === "PUT" && path === "/api/sequence") {
-            saveSequence(url.searchParams.get("s") ?? "", await body(req));
+            const text = await body(req);
+            // A page that is only saving must not bring back a sequence that was deleted or renamed.
+            if (url.searchParams.has("existing")) file(url.searchParams.get("s"));
+            saveSequence(url.searchParams.get("s") ?? "", text);
             json({ ok: true });
+        } else if (req.method === "POST" && path === "/api/combine") {
+            json(combineVideos(JSON.parse((await body(req)) || "{}")));
         } else if (req.method === "GET" && path === "/api/thumb") {
-            await thumb(res, url.searchParams.get("f") ?? "", Number(url.searchParams.get("t") ?? 0) || 0);
+            await thumb(req, res, url.searchParams.get("f") ?? "", Number(url.searchParams.get("t") ?? 0) || 0);
+        } else if (req.method === "GET" && path === "/api/peaks") {
+            json({ rate: PEAK_RATE, peaks: await peaks(v ?? "") });
         } else if (req.method === "PUT" && path === "/api/edit") {
             saveEdit(v ?? "", await body(req));
             json({ ok: true });
@@ -472,6 +581,13 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
             json({ ok: true });
         } else if (req.method === "PUT" && path === "/api/upload") {
             json({ ok: true, name: await upload(req, url.searchParams.get("name")) });
+        } else if (req.method === "GET" && path === "/api/files") {
+            json(listFiles(dir, url.searchParams.get("name") ?? ""));
+        } else if (req.method === "DELETE" && path === "/api/files") {
+            // DELETE and PUT only: a browser never sends those here from another website.
+            json(remove(url.searchParams.get("name") ?? "", url.searchParams.get("what")));
+        } else if (req.method === "PUT" && path === "/api/rename") {
+            json(rename(url.searchParams.get("name") ?? "", url.searchParams.get("to") ?? ""));
         } else if (req.method === "GET" && path === "/api/events") {
             res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
             res.write(`data: ${JSON.stringify({ type: "hello", job })}\n\n`);
@@ -514,7 +630,39 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
     });
 }
 
-class HttpError extends Error {
+/** The name in `name:port`, `[::1]:port` or `name`. */
+const hostName = (host: string) => host.replace(/:\d+$/, "").toLowerCase();
+const isLoopback = (host: string) => /^(localhost|127(\.\d+){3}|\[?::1\]?)$/i.test(host);
+
+const PEAK_RATE = 50;
+
+/** The loudest sample of every 1/PEAK_RATE second, one byte each, as base64. */
+async function measurePeaks(file: string): Promise<string> {
+    const rate = 8000;
+    const per = rate / PEAK_RATE;
+    const out: number[] = [];
+    let rest: Buffer = Buffer.alloc(0);
+    let max = 0;
+    let n = 0;
+    await runRaw(["-i", file, "-map", "0:a:0", ...FROM_START, "-ac", "1", "-ar", String(rate), "-f", "s16le", "pipe:1"], chunk => {
+        const b = rest.length ? Buffer.concat([rest, chunk]) : chunk;
+        const end = b.length - (b.length % 2);
+        for (let i = 0; i < end; i += 2) {
+            max = Math.max(max, Math.abs(b.readInt16LE(i)));
+            if (++n === per) { out.push(Math.min(255, max >> 7)); max = 0; n = 0; }
+        }
+        rest = b.subarray(end);
+    });
+    return Buffer.from(out).toString("base64");
+}
+
+/** A file that is deleted just before it is sent ends that request, not the program (with its path in the log). */
+function sendFile(from: ReadStream, res: ServerResponse) {
+    from.on("error", () => res.destroy());
+    from.pipe(res);
+}
+
+export class HttpError extends Error {
     status: number;
     constructor(status: number, message: string) {
         super(message);

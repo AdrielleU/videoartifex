@@ -89,14 +89,28 @@ Code to adjust it.
 videoartifex ui ~/Videos        # then open http://localhost:17211
 ```
 
-A local editor for every video and merged video in the folder. **+ Merge
-videos** in the sidebar plans a sequence from the clips and a script you
-pick. It plays the source with your
-edit applied live, so you see and hear the cuts, zooms and captions without
-rendering. Use the timeline to cut ranges (`I`, `O`, then `X`), shift-click
-words in the transcript to cut a sentence, add a zoom at the playhead (`Z`)
-and click the video to aim it, switch to vertical, and render the preview or
-the final video.
+A local editor for every video in the folder. It plays the source with your
+edit applied live, so you see and hear the result without rendering.
+
+- **Cut:** mark a range (`I`, `O`, then `X`), shift-click words in the
+  transcript to cut a sentence, or let **Auto plan** cut the pauses.
+- **Combine and splice:** **+ Combine videos** joins videos whole, or in the
+  order of a script. **Split here** (`S`) cuts a clip in two, and **Add another
+  video** puts one before, after or in the middle. Drag the clips to reorder.
+- **Sound:** if voice and lips don't match, drag the sound track on the
+  timeline up to 3 seconds earlier or later. The Audio tab also has the volume
+  and **Even out loudness** for quiet or uneven voices.
+- **Picture:** add a zoom at the playhead (`Z`) and click the video to aim it.
+  In the Output tab pick vertical, square or another size, with black bars or
+  filled; drag the picture to choose what stays in view.
+- **Export:** a fast preview, or the final video as MP4. A failed or closed
+  export leaves the earlier one alone.
+- **Rename and delete:** in the list on the left. Delete shows every file first
+  and asks whether the original should go too.
+
+The editor has no login. On its own it answers only to this computer. With
+`--host 0.0.0.0` everyone who can reach it can see, change and delete the
+videos, so put it behind something that decides who gets in.
 
 The edit file stays the source of truth. Every change in the page is saved to
 `<name>.edit.json`, and changes made elsewhere (by Claude Code, the CLI or a

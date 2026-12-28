@@ -20,7 +20,11 @@ export interface PlanOptions extends CutOptions {
     captions?: boolean;
     /** Upper bound on zoom magnification. Default 2.2. */
     maxScale?: number;
+    /** Settings to keep. Pauses are cut where they are heard, so `audio.offset` moves them. */
+    kept?: KeptSettings;
 }
+
+export type KeptSettings = Pick<EditSpec, "audio" | "output" | "focus">;
 
 /** Seconds of a range that survive the cuts. */
 function keptSeconds(r: Range, keep: Range[] | undefined): number {
@@ -67,9 +71,13 @@ export function zoomsFromActivity(events: ActivityEvent[], duration: number, max
 
 export function plan(analysis: Analysis, opts: PlanOptions = {}): EditSpec {
     const { duration } = analysis.media;
-    const spec: EditSpec = { version: 1, input: analysis.input };
-    if (opts.cutSilences !== false && analysis.silences.length) {
-        spec.keep = keepFromSilences(analysis.silences, duration, opts).map(r => ({ start: round(r.start), end: round(r.end) }));
+    const spec: EditSpec = { version: 1, input: analysis.input, ...opts.kept };
+    const offset = opts.kept?.audio?.offset ?? 0;
+    const silences = analysis.silences
+        .map(s => ({ start: Math.max(0, s.start + offset), end: Math.min(duration, s.end + offset) }))
+        .filter(s => s.end > s.start);
+    if (opts.cutSilences !== false && silences.length) {
+        spec.keep = keepFromSilences(silences, duration, opts).map(r => ({ start: round(r.start), end: round(r.end) }));
     }
     if (opts.zooms !== false) {
         const zooms = zoomsFromActivity(analysis.activity, duration, opts.maxScale, spec.keep);

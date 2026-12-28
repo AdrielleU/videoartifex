@@ -11,7 +11,8 @@ A CLI (and Claude Code plugin) that edits videos with native ffmpeg, plus an opt
 
 ## Entry points
 - CLI arguments and edit JSON (`src/spec.ts` validates it); input video files
-- The web editor: file list, upload (videos and `.md`/`.txt` only), range download, render
+- The web editor (no login of its own): file list, upload (videos and `.md`/`.txt` only), range download, render,
+  rename and delete, originals included
 - The published image (`compose.yaml`, `.github/workflows/release.yml`) and npm package
 
 ## Trust boundaries
@@ -22,6 +23,9 @@ A CLI (and Claude Code plugin) that edits videos with native ffmpeg, plus an opt
 | Threat | Mitigation | Rule |
 |---|---|---|
 | Reading or writing outside the folder | `file()` resolves names inside the folder and refuses hidden parts | 7.7 |
+| Another website in the same browser starts, renames or deletes something | changes need the page's own origin (`refuseOtherSites`), no CORS header is ever sent, and a local-only server answers to localhost names only | 7.7 |
+| Deleting the wrong file | exact names only, the dialog lists every file first, links are deleted and never their target, refused while a job uses the video (`src/ui/files.ts`) | 7.7 |
+| Video names in logs | `ui` writes no names to its log | 4.5 |
 | Unexpected upload types | extension allow list; hidden names refused | 4.7 |
 | Malformed edit spec | `validateSpec` / `validateSequence` before rendering | 3.4 |
 | Videos committed | `.gitignore`: `data/`, `*.edited.mp4`, `*.preview.mp4` | 4.4 |

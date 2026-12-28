@@ -12,7 +12,31 @@ export interface EditSpec {
     keep?: Range[];
     zooms?: Zoom[];
     captions?: CaptionsSpec | false;
+    audio?: AudioSpec;
+    focus?: Focus;
 }
+
+/** With `output.fit: "fill"`: the point of the picture that stays in view, 0..1 from the top left. Default 0.5, 0.5. */
+export interface Focus {
+    x?: number;
+    y?: number;
+}
+
+export interface AudioSpec {
+    /**
+     * Seconds the sound is moved against the picture, -3..3. Positive plays it
+     * later. Cuts and zooms stay with the picture, captions move with the sound.
+     */
+    offset?: number;
+    /** Loudness of the sound, 0..4: 1 leaves it as it is, 0 is silent. Applied after `normalize`. */
+    volume?: number;
+    /** Evens out quiet and loud parts and brings the whole to the loudness usual for online video. */
+    normalize?: boolean;
+}
+
+/** The furthest the sound can be moved, each way. */
+export const MAX_AUDIO_OFFSET = 3;
+export const MAX_VOLUME = 4;
 
 export interface Range {
     start: number;
@@ -22,9 +46,11 @@ export interface Range {
 export interface OutputSpec {
     /** Relative to the edit file. Default: `<input>.edited.mp4`. */
     path?: string;
-    /** Output size. Default: source size. The video is fit inside and padded. */
+    /** Output size. Default: source size. */
     width?: number;
     height?: number;
+    /** "fit" (default) shows the whole picture with black bars; "fill" covers the frame and crops what sticks out. */
+    fit?: "fit" | "fill";
     /** Integer frame rate. Default: source rate rounded, capped at 60. */
     fps?: number;
     /** x264 quality, lower is better. Default 20. */
@@ -95,6 +121,7 @@ export function validateSpec(data: unknown): EditSpec {
             if (o[k] !== undefined && !(isNum(o[k]) && o[k] > 0)) throw new SpecError(`output.${k} must be a positive number`);
         }
         if ((o.width === undefined) !== (o.height === undefined)) throw new SpecError(`output.width and output.height go together`);
+        if (o.fit !== undefined && o.fit !== "fit" && o.fit !== "fill") throw new SpecError(`output.fit must be "fit" or "fill"`);
         if (o.fps !== undefined && (!Number.isInteger(o.fps) || (o.fps as number) > 120)) throw new SpecError(`output.fps must be an integer <= 120`);
     }
 
@@ -142,6 +169,26 @@ export function validateSpec(data: unknown): EditSpec {
         }
     }
 
+    if (data.audio !== undefined) {
+        const a = data.audio;
+        if (!isObj(a)) throw new SpecError(`"audio" must be an object`);
+        if (a.offset !== undefined && !(isNum(a.offset) && Math.abs(a.offset) <= MAX_AUDIO_OFFSET)) {
+            throw new SpecError(`audio.offset must be -${MAX_AUDIO_OFFSET}..${MAX_AUDIO_OFFSET} seconds`);
+        }
+        if (a.volume !== undefined && !(isNum(a.volume) && a.volume >= 0 && a.volume <= MAX_VOLUME)) {
+            throw new SpecError(`audio.volume must be 0..${MAX_VOLUME} (1 = unchanged)`);
+        }
+        if (a.normalize !== undefined && typeof a.normalize !== "boolean") throw new SpecError(`audio.normalize must be true or false`);
+    }
+
+    if (data.focus !== undefined) {
+        const f = data.focus;
+        if (!isObj(f)) throw new SpecError(`"focus" must be an object`);
+        for (const k of ["x", "y"] as const) {
+            if (f[k] !== undefined && !(isNum(f[k]) && f[k] >= 0 && f[k] <= 1)) throw new SpecError(`focus.${k} must be 0..1 (fraction of the picture)`);
+        }
+    }
+
     return data as unknown as EditSpec;
 }
 
@@ -179,6 +226,8 @@ export interface SequenceItem {
     /** Source ranges to keep, ascending. Omit to keep the whole clip. */
     keep?: Range[];
     zooms?: Zoom[];
+    audio?: AudioSpec;
+    focus?: Focus;
     /** Label shown in the UI, e.g. the script section. */
     title?: string;
     /** Script text this item covers. */
@@ -211,7 +260,7 @@ export function validateSequence(data: unknown): SequenceSpec {
         }
         if (item.match !== undefined && !(isNum(item.match) && item.match >= 0 && item.match <= 1)) throw new SpecError(`items[${i}].match must be 0..1`);
         try {
-            validateSpec({ version: 1, input: item.input, keep: item.keep, zooms: item.zooms });
+            validateSpec({ version: 1, input: item.input, keep: item.keep, zooms: item.zooms, audio: item.audio, focus: item.focus });
         } catch (e) {
             throw new SpecError(`items[${i}]: ${(e as Error).message}`);
         }

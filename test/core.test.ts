@@ -2,12 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildTimeline, outputDuration, rangeToOutput, selectExpr, toOutput } from "../src/timeline.ts";
 import { keepFromSilences, parseSilences } from "../src/analyze/silence.ts";
-import { buildAss, groupCues, wordsToOutput } from "../src/captions.ts";
-import { validateSpec, SpecError } from "../src/spec.ts";
+import { buildAss, groupCues, shiftWords, wordsToOutput } from "../src/captions.ts";
+import { validateSequence, validateSpec, SpecError } from "../src/spec.ts";
 import { zoomAt, zoomFilter, zoomsToOutput } from "../src/zoom.ts";
 import { findEvents } from "../src/analyze/activity.ts";
 import { subtitlesToWords } from "../src/analyze/transcribe.ts";
-import { zoomsFromActivity } from "../src/plan.ts";
+import { plan, zoomsFromActivity, type Analysis } from "../src/plan.ts";
 import { buildGraph, pickFps } from "../src/render.ts";
 import { snapToBeat } from "../src/analyze/beats.ts";
 
@@ -174,6 +174,26 @@ test("graph wires cuts, zoom, padding and captions in order", () => {
     assert.ok(v.indexOf("perspective=X") < v.indexOf("pad=1080:1920"));
     assert.ok(v.indexOf("pad=") < v.indexOf("subtitles=filename=captions.ass"));
     assert.match(g, /asetnsamples=n=1600:p=0/);
+});
+
+test("moved sound: checked, shifted before the cuts, and followed by captions and the plan", () => {
+    const ok = { version: 1, input: "a.mp4", audio: { offset: -3 } };
+    assert.equal(validateSpec(ok).audio?.offset, -3);
+    for (const offset of [3.01, -4, "1", NaN]) assert.throws(() => validateSpec({ ...ok, audio: { offset } }), /audio\.offset/);
+    assert.throws(() => validateSequence({ version: 1, kind: "sequence", items: [{ input: "a.mp4", audio: { offset: 9 } }] }), /items\[0\].*audio\.offset/);
+
+    const g = (audioOffset: number) => buildGraph({ segments: buildTimeline(undefined, 5, 30), fps: 30, vw: 64, vh: 36, width: 64, height: 36, zoom: null, assFile: null, hasAudio: true, audioOffset });
+    assert.match(g(0.5), /adelay=delays=24000S:all=1,asetnsamples/);
+    assert.match(g(-0.5), /atrim=start_sample=24000,asetpts=PTS-STARTPTS,apad=pad_len=24000,asetnsamples/);
+    assert.doesNotMatch(g(0), /adelay|atrim|apad/);
+
+    const moved = shiftWords([{ start: 1, end: 1.5, text: "hi" }], 0.5);
+    assert.deepEqual(wordsToOutput(moved, buildTimeline([{ start: 1, end: 3 }], 5, 30)).map(w => [w.start, w.end]), [[0.5, 1]]);
+
+    const analysis: Analysis = { version: 1, input: "a.mp4", media: { duration: 10, width: 64, height: 36, fps: 30, hasAudio: true }, silences: [{ start: 4, end: 6 }], activity: [] };
+    const planned = plan(analysis, { kept: { audio: { offset: 1 } }, pad: 0 });
+    assert.deepEqual(planned.audio, { offset: 1 });
+    assert.deepEqual(planned.keep, [{ start: 0, end: 5 }, { start: 7, end: 10 }]);
 });
 
 test("snapToBeat picks the nearest beat", () => {

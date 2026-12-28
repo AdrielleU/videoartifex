@@ -7,6 +7,11 @@ export interface Cue {
     words: Word[];
 }
 
+/** Word times after the sound was moved by `offset` seconds: captions follow what is heard. */
+export function shiftWords(words: Word[], offset: number): Word[] {
+    return offset ? words.map(w => ({ ...w, start: w.start + offset, end: w.end + offset })) : words;
+}
+
 /**
  * Moves words onto the output timeline. A word is kept if its midpoint
  * survived the cuts; its edges are clamped to the segment it lands in.

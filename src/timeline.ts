@@ -21,7 +21,8 @@ export function buildTimeline(keep: Range[] | undefined, duration: number, fps: 
     for (const r of ranges) {
         const start = snap(Math.max(0, r.start));
         const end = snap(Math.min(duration, r.end));
-        if (end - start < 1 / fps) continue;
+        // Less than one frame. Half a frame of slack, because one frame can come out a hair short in floats.
+        if (end - start < 0.5 / fps) continue;
         const prev = segments[segments.length - 1];
         if (prev && start <= prev.end) {
             // Touching ranges merge into one segment.

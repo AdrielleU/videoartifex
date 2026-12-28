@@ -1,12 +1,13 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import { buildAss, groupCues, wordsToOutput } from "./captions.ts";
+import { buildAss, groupCues, shiftWords, wordsToOutput } from "./captions.ts";
+import { tempDir } from "./cleanup.ts";
 import { loadTranscript } from "./analyze/transcribe.ts";
-import { checkFfmpeg, ffmpegMajor, probe, run } from "./ffmpeg.ts";
+import { checkFfmpeg, ffmpegMajor, probe, run, runToFile } from "./ffmpeg.ts";
 import { SpecError, validateSpec, type EditSpec } from "./spec.ts";
+import type { KeptSettings } from "./plan.ts";
 import { buildTimeline, outputDuration, selectExpr, type Segment } from "./timeline.ts";
-import { zoomFilter, zoomsToOutput } from "./zoom.ts";
+import { fillView, zoomFilter, zoomsToOutput, type OutputZoom } from "./zoom.ts";
 
 const AUDIO_RATE = 48000;
 
@@ -21,6 +22,10 @@ export interface RenderOptions {
      * encoded once at the end.
      */
     intermediate?: boolean;
+    /** The filters for `normalize`, when they are measured over more than this piece. */
+    evenOut?: () => Promise<string[]>;
+    /** Zooms already placed on the output timeline, for a piece of a sequence whose zoom goes on in the next piece. */
+    placedZooms?: OutputZoom[];
 }
 
 export interface RenderResult {
@@ -42,6 +47,16 @@ export function loadSpec(file: string): EditSpec {
         throw new SpecError(`${file}: ${(e as Error).message}`);
     }
     return validateSpec(data);
+}
+
+/** What a fresh plan keeps of an existing edit: the settings it doesn't plan itself. Nothing without a usable edit. */
+export function keptSettings(editFile: string): KeptSettings {
+    try {
+        const { audio, output, focus } = loadSpec(editFile);
+        return { ...(output ? { output } : {}), ...(focus ? { focus } : {}), ...(audio ? { audio } : {}) };
+    } catch {
+        return {};
+    }
 }
 
 const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
@@ -70,7 +85,7 @@ export async function render(specFile: string, opts: RenderOptions = {}): Promis
     const output = resolve(opts.output ?? (spec.output?.path && !preview ? resolve(base, spec.output.path) : defaultOutputPath(input, preview)));
     if (output === input) throw new SpecError("output would overwrite the input video");
 
-    const { version } = checkFfmpeg();
+    checkFfmpeg();
     const media = probe(input);
     const fps = pickFps(spec.output?.fps, media.fps, preview);
     const segments = buildTimeline(spec.keep, media.duration, fps);
@@ -87,20 +102,26 @@ export async function render(specFile: string, opts: RenderOptions = {}): Promis
     }
     width = even(width);
     height = even(height);
-    // The video is fit inside the frame; zoom and captions apply to that fitted picture.
-    const fit = Math.min(width / media.width, height / media.height);
+    // The video is fit inside the frame, or covers it and is cropped ("fill").
+    const fill = spec.output?.fit === "fill";
+    const fit = (fill ? Math.max : Math.min)(width / media.width, height / media.height);
     const vw = even(media.width * fit);
     const vh = even(media.height * fit);
+    const view = fill ? fillView({ width: vw, height: vh }, { width, height }, spec.focus) : undefined;
+    // Whole pixel pairs, as the colour planes have half the size; the zoom starts from the same spot.
+    const crop = view && { x: Math.round(view.left * vw / 2) * 2, y: Math.round(view.top * vh / 2) * 2 };
+    if (view && crop) { view.left = crop.x / vw; view.top = crop.y / vh; }
 
-    const zooms = zoomsToOutput(spec.zooms ?? [], segments);
-    const tmp = mkdtempSync(join(tmpdir(), "videoartifex-"));
+    const zooms = opts.placedZooms ?? zoomsToOutput(spec.zooms ?? [], segments);
+    const audioOffset = spec.audio?.offset ?? 0;
+    const { dir: tmp, remove } = tempDir("videoartifex-");
     try {
         let captionCount = 0;
         let assFile: string | null = null;
         if (spec.captions) {
             const transcript = loadTranscript(resolve(base, spec.captions.transcript));
             const cues = groupCues(
-                wordsToOutput(transcript.words, segments),
+                wordsToOutput(shiftWords(transcript.words, audioOffset), segments),
                 spec.captions.maxWords ?? 4,
                 spec.captions.maxChars ?? 28,
             );
@@ -110,17 +131,20 @@ export async function render(specFile: string, opts: RenderOptions = {}): Promis
         }
 
         const intermediate = !!opts.intermediate;
-        const graph = buildGraph({ segments, fps, vw, vh, width, height, zoom: zoomFilter(zooms, fps), assFile, hasAudio: media.hasAudio, stereo: intermediate });
-        const audio = media.hasAudio || intermediate;
         const graphFile = join(tmp, "graph.txt");
+        const sound: SoundInput = { segments, fps, stereo: intermediate, audioOffset };
+        if (media.hasAudio) {
+            const { normalize, volume } = spec.audio ?? {};
+            const evenOut = normalize && volume !== 0 ? await (opts.evenOut?.() ?? measureEvenOut(input, sound)) : [];
+            sound.audioLevel = levelFilters(volume, evenOut);
+        }
+        const graph = buildGraph({ ...sound, vw, vh, crop, width, height, zoom: zoomFilter(zooms, fps, view), assFile, hasAudio: media.hasAudio });
+        const audio = media.hasAudio || intermediate;
         writeFileSync(graphFile, graph);
-        const graphArgs = ffmpegMajor(version) >= 7 || ffmpegMajor(version) === 0
-            ? ["-/filter_complex", graphFile]
-            : ["-filter_complex_script", graphFile];
 
         const args = [
             "-y", "-i", input,
-            ...graphArgs,
+            ...graphArgs(graphFile),
             "-map", "[v]",
             ...(audio ? ["-map", "[a]", ...(intermediate ? ["-c:a", "pcm_s16le"] : ["-c:a", "aac", "-b:a", "160k"])] : []),
             "-c:v", "libx264",
@@ -129,11 +153,10 @@ export async function render(specFile: string, opts: RenderOptions = {}): Promis
             "-pix_fmt", "yuv420p",
             "-r", String(fps),
             ...(intermediate ? [] : ["-movflags", "+faststart"]),
-            output,
         ];
         // Subtitles are referenced relative to the temp dir, which avoids
         // escaping drive letters and colons inside the filter graph.
-        await run(args, { duration, onProgress: opts.onProgress, cwd: tmp });
+        await runToFile(args, output, { duration, onProgress: opts.onProgress, cwd: tmp });
 
         return {
             output,
@@ -145,24 +168,106 @@ export async function render(specFile: string, opts: RenderOptions = {}): Promis
             seconds: (Date.now() - began) / 1000,
         };
     } finally {
-        rmSync(tmp, { recursive: true, force: true });
+        remove();
     }
 }
 
-export interface GraphInput {
+/** What becomes of the source's sound. */
+export interface SoundInput {
     segments: Segment[];
     fps: number;
+    /** Force 48 kHz stereo audio, with silence when the source has none. */
+    stereo?: boolean;
+    /** Seconds the sound is moved against the picture; positive plays it later. */
+    audioOffset?: number;
+    /** Filters for volume and even loudness. */
+    audioLevel?: string[];
+}
+
+export interface GraphInput extends SoundInput {
     /** Size of the fitted picture. */
     vw: number;
     vh: number;
+    /** When filling: where the output frame sits in the larger picture. */
+    crop?: { x: number; y: number };
     /** Size of the output frame. */
     width: number;
     height: number;
     zoom: string | null;
     assFile: string | null;
     hasAudio: boolean;
-    /** Force 48 kHz stereo audio, with silence when the source has none. */
-    stereo?: boolean;
+}
+
+/** Reads a filter graph from a file, as one with many cuts is too long for the command line. */
+function graphArgs(file: string): string[] {
+    const major = ffmpegMajor(checkFfmpeg().version);
+    return major >= 7 || major === 0 ? ["-/filter_complex", file] : ["-filter_complex_script", file];
+}
+
+/** Moves the sound on the source timeline, before the cuts, without changing its length for them. */
+function shiftFilters(offset: number): string[] {
+    const n = Math.round(Math.abs(offset) * AUDIO_RATE);
+    if (!n) return [];
+    return offset > 0
+        ? [`adelay=delays=${n}S:all=1`]
+        : [`atrim=start_sample=${n}`, "asetpts=PTS-STARTPTS", `apad=pad_len=${n}`];
+}
+
+/** Loudness common for online video, in LUFS. */
+const TARGET_LUFS = -14;
+/** Anything quieter than this as a whole is room noise, not a quiet voice, and is left alone. */
+const NOISE_LUFS = -50;
+
+/**
+ * Holds peaks under -3.1 dB. At four times the rate it also catches the peaks
+ * between samples. The rest of the way to -1 dB is for the AAC encoder, which
+ * added up to 2 dB to a loud voice at volume 4 (more only in its first 0.02 s,
+ * when the sound starts at full level).
+ */
+const LIMITER = ["aresample=192000", "alimiter=limit=0.7:level=0:latency=1", `aresample=${AUDIO_RATE}`];
+
+/**
+ * Even loudness is a gain to the target, dynaudnorm to lift quiet stretches,
+ * and a second gain to land on the target, each from a measurement of the cut
+ * sound. Measured against loudnorm on made-up voices: one pass of loudnorm
+ * missed the target by up to 2.4 LU and lifted the noise in pauses 4 to 6 dB
+ * more than the voice; two passes left stretches 26 dB apart. This lands within
+ * 0.2 LU, keeps the exact length, and dynaudnorm's threshold (t) leaves pauses
+ * alone as long as their noise is about 16 dB or more below the voice.
+ */
+const EVEN_OUT = "dynaudnorm=f=500:g=5:p=0.9:r=0.2:m=6:t=0.07:b=1";
+
+/** The filters for `normalize`. `measure` gives the loudness of the cut sound with the given filters. */
+export async function evenOutFilters(measure: (filters: string[]) => Promise<number>): Promise<string[]> {
+    const toTarget = (lufs: number) => `volume=${(TARGET_LUFS - lufs).toFixed(2)}dB`;
+    const loudness = await measure([]);
+    if (loudness <= NOISE_LUFS) return [];
+    const evened = [toTarget(loudness), EVEN_OUT];
+    return [...evened, toTarget(await measure(evened)), ...LIMITER];
+}
+
+export async function measureEvenOut(input: string, sound: SoundInput): Promise<string[]> {
+    const { dir, remove } = tempDir("videoartifex-sound-");
+    try {
+        const file = join(dir, "graph.txt");
+        return await evenOutFilters(async audioLevel => {
+            writeFileSync(file, audioChain({ ...sound, audioLevel }, ["ebur128=framelog=verbose"]));
+            return integratedLoudness(await run(["-i", input, ...graphArgs(file), "-map", "[a]", "-f", "null", "-"]));
+        });
+    } finally {
+        remove();
+    }
+}
+
+/** The filters for the volume, after those that even out the loudness. */
+export function levelFilters(volume = 1, evenOut: string[] = []): string[] {
+    return [...evenOut, ...(volume !== 1 ? [`volume=${volume}`] : []), ...(volume > 1 ? LIMITER : [])];
+}
+
+/** Integrated loudness in LUFS from ebur128's summary; -70 for silence or less than 0.4 s of sound. */
+function integratedLoudness(log: string): number {
+    const m = /I:\s+(-?[\d.]+) LUFS/.exec(log.slice(log.lastIndexOf("Summary:")));
+    return m ? Number(m[1]) : -Infinity;
 }
 
 /**
@@ -174,30 +279,42 @@ export interface GraphInput {
 export function buildGraph(g: GraphInput): string {
     const sel = selectExpr(g.segments, g.fps);
     const video = [
-        "setpts=PTS-STARTPTS",
-        `fps=${g.fps}`,
+        // From the start of the file, not of the picture: a stream that starts later stays that much later.
+        `fps=${g.fps}:start_time=0`,
         `select='${sel}'`,
         `setpts=N/${g.fps}/TB`,
         `scale=${g.vw}:${g.vh}:flags=bicubic`,
         "setsar=1",
         ...(g.zoom ? [g.zoom] : []),
-        ...(g.vw !== g.width || g.vh !== g.height ? [`pad=${g.width}:${g.height}:(ow-iw)/2:(oh-ih)/2:color=black`] : []),
+        ...(g.crop ? [`crop=${g.width}:${g.height}:${g.crop.x}:${g.crop.y}`] : g.vw !== g.width || g.vh !== g.height ? [`pad=${g.width}:${g.height}:(ow-iw)/2:(oh-ih)/2:color=black`] : []),
         ...(g.assFile ? [`subtitles=filename=${g.assFile}`] : []),
         "format=yuv420p",
     ];
     const chains = [`[0:v]${video.join(",")}[v]`];
-    if (g.hasAudio) {
-        const audio = [
-            "asetpts=PTS-STARTPTS",
-            `aresample=${AUDIO_RATE}:async=1:first_pts=0`,
-            `asetnsamples=n=${AUDIO_RATE / g.fps}:p=0`,
-            `aselect='${sel}'`,
-            "asetpts=N/SR/TB",
-        ];
-        if (g.stereo) audio.push(`aformat=sample_fmts=s16:sample_rates=${AUDIO_RATE}:channel_layouts=stereo`);
-        chains.push(`[0:a]${audio.join(",")}[a]`);
-    } else if (g.stereo) {
-        chains.push(`anullsrc=r=${AUDIO_RATE}:cl=stereo,atrim=duration=${outputDuration(g.segments).toFixed(4)},aformat=sample_fmts=s16[a]`);
-    }
+    if (g.hasAudio) chains.push(audioChain(g));
+    else if (g.stereo) chains.push(`anullsrc=r=${AUDIO_RATE}:cl=stereo,atrim=end_sample=${soundLength(g)},aformat=sample_fmts=s16[a]`);
     return chains.join(";\n");
+}
+
+const soundLength = (g: SoundInput) => Math.round(outputDuration(g.segments) * AUDIO_RATE);
+
+/**
+ * The level is set before the cuts: dynaudnorm and the limiter look at what is
+ * around each moment, and this way both halves of a split clip sound as before.
+ */
+function audioChain(g: SoundInput, after: string[] = []): string {
+    const samples = soundLength(g);
+    const audio = [
+        `aresample=${AUDIO_RATE}:async=1:first_pts=0`,
+        ...shiftFilters(g.audioOffset ?? 0),
+        // Stereo first: where ffmpeg would put that step by itself differs between measuring and rendering.
+        ...(g.audioLevel?.length && g.stereo ? ["aformat=channel_layouts=stereo"] : []),
+        ...(g.audioLevel ?? []),
+        `asetnsamples=n=${AUDIO_RATE / g.fps}:p=0`,
+        `aselect='${selectExpr(g.segments, g.fps)}'`,
+        "asetpts=N/SR/TB",
+    ];
+    // Pieces of a sequence get sound for exactly their own length, also where the source's sound ends early.
+    if (g.stereo) audio.push(`aformat=sample_fmts=s16:sample_rates=${AUDIO_RATE}:channel_layouts=stereo`, `apad=whole_len=${samples}`, `atrim=end_sample=${samples}`);
+    return `[0:a]${[...audio, ...after].join(",")}[a]`;
 }

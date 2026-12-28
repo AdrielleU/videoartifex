@@ -19,16 +19,18 @@ export function pythonFor(module: string): "python3" | "uv" | null {
 /**
  * Runs `scripts/<script>` with a python3 that already has `module` (e.g. the
  * Docker image), otherwise through `uv`, which installs it in an isolated
- * cache on first use.
+ * cache on first use. With `quiet` its messages end up in the error only.
  */
-export async function runPython(module: string, script: string, args: string[], missing: string): Promise<void> {
+export async function runPython(module: string, script: string, args: string[], missing: string, quiet = false): Promise<void> {
     const how = pythonFor(module);
     if (!how) throw new Error(missing);
     const file = join(SCRIPTS, script);
     const [cmd, pre] = how === "python3" ? ["python3", [file]] : ["uv", ["run", "--quiet", "--no-project", "--with", module, "python", file]];
     await new Promise<void>((resolve, reject) => {
-        const p = spawn(cmd, [...pre, ...args], { stdio: ["ignore", "inherit", "inherit"] });
+        const p = spawn(cmd, [...pre, ...args], { stdio: ["ignore", quiet ? "ignore" : "inherit", quiet ? "pipe" : "inherit"] });
+        let said = "";
+        p.stderr?.on("data", d => { said = (said + d).slice(-4000); });
         p.on("error", reject);
-        p.on("close", code => (code === 0 ? resolve() : reject(new Error(`${script} failed (exit ${code})`))));
+        p.on("close", code => (code === 0 ? resolve() : reject(new Error(`${script} failed (exit ${code})${said ? `:\n${said.trim()}` : ""}`))));
     });
 }

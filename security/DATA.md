@@ -9,7 +9,7 @@ All data stays on the user's machine; the project stores nothing.
 | Source videos and uploads | confidential (may show people, screens) | the user | the working folder (`./data` in Docker, git-ignored) | the user | until the user deletes them |
 | Analysis, transcript, edit JSON | confidential | videoartifex | next to the video (`*.analysis.json`, `*.transcript.json`, `*.edit.json`) | the user | until deleted |
 | Rendered videos | confidential | ffmpeg | next to the video (`*.edited.mp4`) | the user | until deleted |
-| Temp files | confidential | renders | `.videoartifex-tmp/` | the user | removed after use (unconfirmed for failed runs) |
+| Temp files | confidential | renders | the system temp folder (`videoartifex-*`) and `.partial-*` beside the output | the user | removed after use, also when a run fails or is closed; a hard kill (SIGKILL) can leave them |
 
 ## Encryption per data store (rules 14.1–14.12)
 | Store | At rest | In transit | In backup | Keys held by |

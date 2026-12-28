@@ -9,7 +9,7 @@
 :root {
     --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --line: #2a2f3a;
     --text: #e6e8ee; --dim: #8b92a3; --accent: #5b9dff; --keep: #2fbf71; --cut: #e5534b;
-    --zoom: #a371f7; --warn: #d29922; --radius: 8px;
+    --zoom: #a371f7; --sound: #35c2d1; --warn: #d29922; --radius: 8px;
     color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -68,7 +68,13 @@ a.dl:hover { color: var(--accent); background: var(--line); }
 .seg button { border: 0; border-radius: 0; background: transparent; }
 .seg button.on { background: var(--accent); color: #fff; }
 .spacer { flex: 1; }
-#timeline { width: 100%; height: 118px; display: block; border-top: 1px solid var(--line); cursor: pointer; background: var(--panel); }
+#timeline { width: 100%; height: 154px; display: block; border-top: 1px solid var(--line); cursor: pointer; background: var(--panel); touch-action: pan-y; }
+#shift { width: 100%; accent-color: var(--sound); }
+#shiftnow { font-size: 15px; font-weight: 600; margin: 4px 0; }
+#volume { width: 100%; accent-color: var(--sound); }
+#volumenow { font-size: 15px; font-weight: 600; margin: 4px 0; }
+#pic.movable { cursor: grab; }
+#pic.moving { cursor: grabbing; }
 
 #side { border-left: 1px solid var(--line); display: grid; grid-template-rows: auto auto 1fr auto; min-height: 0; }
 #actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
@@ -127,15 +133,42 @@ dialog h3 { margin: 0 0 6px; }
 dialog .list { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; margin: 6px 0; }
 dialog .list label { display: block; padding: 3px 0; }
 #dropzone { position: fixed; inset: 0; background: #0f1115d9; border: 2px dashed var(--accent); display: grid; place-items: center; font-size: 18px; z-index: 10; pointer-events: none; }
+.tools { display: flex; flex: none; }
+.tools button { display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: var(--dim); }
+.tools button:hover { color: var(--accent); background: var(--line); }
+.tools button.danger:hover { color: var(--cut); }
+#videos .item .row { flex-wrap: nowrap; margin-top: 0; }
+#videos .item .row > span:first-child { flex: 1; min-width: 0; }
+#erase .list div { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
+#erase .list div span:first-child { word-break: break-all; }
+#erase .list div span:last-child { color: var(--dim); white-space: nowrap; }
+#erase .foot { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 12px; }
+#rename input { flex: 1; min-width: 0; }
+dialog .err { color: var(--cut); margin: 8px 0 0; }
+dialog .err:empty { display: none; }
 a.button { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; color: inherit; text-decoration: none; }
 a.button:hover { border-color: var(--accent); }
 [hidden] { display: none !important; }
+/* combining and splicing */
+.pick { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+.pick label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pick .n { width: 18px; text-align: right; color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums; }
+.pick button { padding: 0 8px; }
+#a-videos button { display: block; width: 100%; text-align: left; margin: 4px 0; overflow-wrap: anywhere; }
+dialog select { min-width: 0; max-width: 100%; }
+/* The player gives way when the strip of clips appears, not the timeline; on a small screen the page scrolls instead. */
+#center { min-height: 0; }
+@media (max-width: 1000px) {
+    body > main { grid-template-rows: repeat(3, max-content); }
+    #stage { height: 36vh; }
+}
 
 @media (max-width: 1000px) {
     main { grid-template-columns: 1fr; grid-template-rows: auto minmax(360px, 60vh) auto; overflow: auto; }
     #videos { border-right: 0; border-bottom: 1px solid var(--line); display: flex; gap: 6px; overflow-x: auto; }
     #videos .item { flex: none; max-width: 200px; }
-    #side { border-left: 0; border-top: 1px solid var(--line); }
+    #side { border-left: 0; border-top: 1px solid var(--line); min-height: max-content; }
+    .pane { overflow: visible; }
 }
 </style>
 </head>
@@ -153,6 +186,7 @@ a.button:hover { border-color: var(--accent); }
             <div id="empty"><h2>No video selected</h2><p>Upload a video (or drop one anywhere on the page), then pick it on the left.</p></div>
             <div id="frame" hidden>
                 <div id="pic"><video id="src" preload="auto" playsinline></video><div id="focus" hidden></div></div>
+                <audio id="sound" preload="auto"></audio>
                 <video id="out" preload="auto" playsinline controls hidden></video>
                 <div id="cap" hidden></div>
                 <div id="cutflag" hidden>CUT</div>
@@ -161,6 +195,8 @@ a.button:hover { border-color: var(--accent); }
         <div id="transport">
             <button id="play" title="Play / pause (Space)">▶</button>
             <span id="time"></span>
+            <button id="split" title="Make two clips of this one, at the playhead (S)">Split here</button>
+            <button id="addvideo" title="Put another video before, after or in the middle of this one">Add another video…</button>
             <span class="spacer"></span>
             <span class="seg" id="modes">
                 <button data-mode="live" class="on" title="Plays the source with your edit applied live">Live edit</button>
@@ -184,6 +220,7 @@ a.button:hover { border-color: var(--accent); }
             <button data-tab="cuts" class="on">Cuts</button>
             <button data-tab="zooms">Zooms</button>
             <button data-tab="captions">Captions</button>
+            <button data-tab="audio">Audio</button>
             <button data-tab="output">Output</button>
             <button data-tab="json">JSON</button>
         </div>
@@ -198,22 +235,56 @@ a.button:hover { border-color: var(--accent); }
 <div id="dropzone" hidden>Drop videos or scripts to upload</div>
 <input type="file" id="upload" multiple accept="video/*,.mkv,.md,.txt" hidden>
 <dialog id="merge">
-    <h3>Merge videos</h3>
-    <p class="hint">Plans one video from several clips. With a script, clips are put in script order and trimmed to the best take of each line. Without one, they follow recording order. You review the plan before anything renders.</p>
-    <div class="side-h">Clips</div>
+    <h3>Combine videos</h3>
+    <p class="hint">Tick the videos in the order you want them. They are joined whole, one after the other, and a video you already edited keeps its edit. The videos themselves are not changed.</p>
     <div class="list" id="m-videos"></div>
-    <div class="row"><label>script</label><select id="m-script"></select></div>
-    <div class="row"><label>name</label><input id="m-name" placeholder="merged"><span class="hint">.sequence.json</span></div>
+    <div class="row"><label>name</label><input id="m-name" placeholder="combined"></div>
+    <div class="row"><label><input type="checkbox" id="m-auto"> Cut the pauses, or follow a script (slow: every video is transcribed first)</label></div>
+    <div class="row" id="m-scriptrow" hidden><label>script</label><select id="m-script"></select></div>
     <div class="row" style="justify-content:flex-end">
         <button id="m-cancel">Cancel</button>
-        <button id="m-go" class="primary">Plan it</button>
+        <button id="m-go" class="primary">Combine</button>
     </div>
+</dialog>
+<dialog id="addvid">
+    <h3 id="a-title"></h3>
+    <p class="hint" id="a-hint"></p>
+    <div class="row"><label>where</label><select id="a-where"></select></div>
+    <div class="side-h">Click the video to add</div>
+    <div class="list" id="a-videos"></div>
+    <div class="row" style="justify-content:flex-end">
+        <button id="a-split">Only split</button>
+        <button id="a-cancel">Cancel</button>
+    </div>
+</dialog>
+<dialog id="erase" aria-labelledby="e-title">
+    <h3 id="e-title"></h3>
+    <div id="e-body"></div>
+    <p class="err" id="e-err" role="alert"></p>
+    <div class="foot">
+        <button id="e-cancel" autofocus>Cancel</button>
+        <button id="e-work" class="danger"></button>
+        <button id="e-all" class="danger"></button>
+    </div>
+</dialog>
+<dialog id="rename" aria-labelledby="r-title">
+    <h3 id="r-title"></h3>
+    <p class="hint" id="r-hint"></p>
+    <form id="r-form">
+        <div class="row" style="flex-wrap:nowrap"><input id="r-name" aria-label="New name" autocomplete="off" spellcheck="false"><span class="hint" id="r-ext"></span></div>
+        <p class="err" id="r-err" role="alert"></p>
+        <div class="row" style="justify-content:flex-end">
+            <button type="button" id="r-cancel">Cancel</button>
+            <button class="primary" id="r-go">Rename</button>
+        </div>
+    </form>
 </dialog>
 
 <script type="module">
 import { buildTimeline, outputDuration, toOutput } from "/lib/timeline__LIB_EXT__";
-import { zoomsToOutput, zoomAt } from "/lib/zoom__LIB_EXT__";
-import { wordsToOutput, groupCues } from "/lib/captions__LIB_EXT__";
+import { fillView, zoomsToOutput, zoomAt } from "/lib/zoom__LIB_EXT__";
+import { shiftWords, wordsToOutput, groupCues } from "/lib/captions__LIB_EXT__";
+import { itemFromEdit, splitItem, zoomsInSequence } from "/lib/splice__LIB_EXT__";
 
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => {
@@ -238,6 +309,7 @@ const S = {
     videos: [], current: null, uploading: false, proj: null, edit: null,
     derived: null, mode: "live", tab: "cuts",
     marks: { in: null, out: null }, selZoom: -1, wordAnchor: -1, wordSel: null,
+    shiftDrag: null, wave: null,
     undo: [], redo: [], savedText: null, saveTimer: null, saveError: null,
     job: null,
     // Sequence mode: S.seq is the whole file, S.edit is a view of item S.item.
@@ -245,6 +317,7 @@ const S = {
 };
 const video = $("src");
 const outVideo = $("out");
+const sound = $("sound");
 
 // ---------- edit model ----------
 
@@ -287,6 +360,191 @@ function restoreRange(a, b) {
     });
 }
 
+// ---------- moving the sound ----------
+
+const MAX_SHIFT = 3;
+
+/** Seconds the sound plays later (+) or earlier (-) than the picture, including a drag in progress. */
+function shiftNow() { return S.shiftDrag ?? S.edit?.audio?.offset ?? 0; }
+const canShift = () => !!S.proj?.media.hasAudio && !S.proj.editError;
+const clampShift = v => Math.round(Math.max(-MAX_SHIFT, Math.min(MAX_SHIFT, v)) * 100) / 100 || 0;
+const shiftText = v => v ? `Sound ${Math.abs(v).toFixed(2)} s ${v > 0 ? "later" : "earlier"}` : "Sound not moved";
+
+/** Shows and plays a shift while it is being dragged, without saving it yet. */
+function tryShift(v) {
+    S.shiftDrag = clampShift(v);
+    derive(); drawTimeline();
+    if ($("shiftnow")) { $("shiftnow").textContent = shiftText(S.shiftDrag); $("shift").value = S.shiftDrag; }
+}
+
+function setShift(v) {
+    if (!canShift()) return;
+    v = clampShift(v);
+    S.shiftDrag = null;
+    setAudio("offset", v || undefined);
+    refresh();
+}
+
+/** Sets one sound setting and leaves the others; `undefined` takes it out. */
+function setAudio(key, value) {
+    // Changing the sound of a video without an edit starts one that changes nothing else.
+    if (!S.edit && value !== undefined) S.edit = { version: 1, input: S.proj.name, captions: false };
+    change(e => {
+        const audio = { ...e.audio, [key]: value };
+        if (value === undefined) delete audio[key];
+        if (Object.keys(audio).length) e.audio = audio; else delete e.audio;
+    });
+}
+
+/**
+ * Live playback of moved sound: the video is muted and a second player of the
+ * same file runs `shiftNow()` seconds beside it, held in step by small speed
+ * changes, or a jump when it is far off (after a seek or a cut).
+ */
+let lastJump = 0;
+function syncSound() {
+    const shift = S.mode === "live" && S.proj?.media.hasAudio ? shiftNow() : 0;
+    video.muted = shift !== 0;
+    if (!shift) { if (!sound.paused) sound.pause(); return; }
+    const src = video.getAttribute("src");
+    if (sound.getAttribute("src") !== src) sound.setAttribute("src", src);
+    const want = video.currentTime - shift;
+    const off = sound.currentTime - want;
+    const jump = () => {
+        if (sound.seeking || performance.now() - lastJump < 250) return;
+        lastJump = performance.now();
+        sound.currentTime = Math.max(0, want);
+    };
+    const audible = want >= 0 && want < (sound.duration || Infinity);
+    if (video.paused || video.seeking || video.readyState < 3 || !audible) {
+        if (!sound.paused) sound.pause();
+        if (Math.abs(sound.currentTime - Math.max(0, want)) > 0.02 && !(want > sound.duration)) jump();
+        return;
+    }
+    if (Math.abs(off) > 0.12) jump();
+    sound.playbackRate = Math.abs(off) < 0.015 || Math.abs(off) > 0.12 ? 1 : off < 0 ? 1.05 : 0.95;
+    if (sound.paused) sound.play().catch(() => { });
+}
+// The page's clock stops in a background tab; the video ending there must still end the sound.
+for (const ev of ["pause", "ended", "emptied"]) video.addEventListener(ev, () => sound.pause());
+
+// ---------- volume and even loudness ----------
+
+const MAX_VOLUME = 4;
+let volumeDrag = null; // volume while the slider is held, heard but not saved yet
+const volumeBefore = {}; // what Unmute goes back to, for each video or clip
+let boost = null; // the WebAudio gain that plays above 100%; false if the browser has none
+
+const volumeNow = () => volumeDrag ?? S.edit?.audio?.volume ?? 1;
+const volumeText = v => v ? `Volume ${Math.round(v * 100)}%` : "Muted";
+
+function tryVolume(v) {
+    volumeDrag = v;
+    $("volumenow").textContent = volumeText(v);
+    syncVolume();
+}
+
+function setVolume(v) {
+    if (!canShift()) return;
+    if (!v && volumeNow()) volumeBefore[clipKey()] = S.edit?.audio?.volume || 1;
+    volumeDrag = null;
+    setAudio("volume", v === 1 ? undefined : v);
+    renderSide();
+}
+
+/**
+ * Both players (the picture's own sound and the moved one) play at the edit's
+ * volume. Players stop at 100%, so more than that goes through a WebAudio gain,
+ * made when it is first needed: while playing, because a browser only lets
+ * sound start after a click or a key.
+ */
+function syncVolume() {
+    const v = volumeNow();
+    video.volume = sound.volume = Math.min(1, v);
+    if (v > 1 && boost === null && !video.paused) {
+        try {
+            const ctx = new AudioContext();
+            const gain = ctx.createGain();
+            for (const player of [video, sound]) ctx.createMediaElementSource(player).connect(gain);
+            gain.connect(ctx.destination);
+            boost = { ctx, gain };
+        } catch {
+            boost = false;
+            toast("This browser plays at most 100%. The render will be louder.");
+        }
+    }
+    if (!boost) return;
+    boost.gain.gain.value = Math.max(1, v);
+    if (boost.ctx.state !== "running" && !video.paused) boost.ctx.resume().catch(() => { });
+}
+
+/** Even loudness: this video, or every clip of a combined one. */
+const evenItems = () => S.seq ? S.seq.items : [S.edit ?? {}];
+const allEven = () => evenItems().every(i => i.audio?.normalize);
+function setEven(on) {
+    if (!S.seq) return setAudio("normalize", on || undefined);
+    changeSeq(seq => {
+        for (const it of seq.items) {
+            const { normalize, ...audio } = it.audio ?? {};
+            if (on) audio.normalize = true;
+            if (Object.keys(audio).length) it.audio = audio; else delete it.audio;
+        }
+    });
+}
+
+function volumeCards() {
+    volumeDrag = null;
+    const v = volumeNow();
+    const slider = el("input", { id: "volume", type: "range", min: 0, max: MAX_VOLUME * 100, step: 1, value: v * 100, title: "Volume in percent" });
+    slider.oninput = () => tryVolume(Number(slider.value) / 100);
+    slider.onchange = () => setVolume(Number(slider.value) / 100);
+    const even = el("input", { id: "even", type: "checkbox", checked: allEven(), onchange: e => setEven(e.target.checked) });
+    even.indeterminate = !even.checked && evenItems().some(i => i.audio?.normalize);
+    return [
+        el("div", { className: "card" },
+            el("div", { id: "volumenow", textContent: volumeText(v) }),
+            slider,
+            el("div", { className: "row" },
+                el("button", { id: "mute", textContent: v ? "Mute" : "Unmute", onclick: () => setVolume(volumeNow() ? 0 : volumeBefore[clipKey()] ?? 1) }),
+                el("button", { id: "volumereset", textContent: "Reset", title: "Back to 100%", disabled: v === 1, onclick: () => setVolume(1) })),
+            v > 1 ? el("p", { className: "hint", textContent: "Loud parts may crackle here. The render holds them back so that they don't." }) : "",
+        ),
+        el("div", { className: "card" },
+            el("label", {}, even, S.seq ? " Even out loudness of all clips" : " Even out loudness"),
+            el("p", { className: "hint", textContent: "For quiet or uneven voices. You hear it in the preview render, not while playing here. The volume above is applied after it." }),
+        ),
+    ];
+}
+
+/** Fetches the waveform of the open video for the timeline. */
+async function loadWave() {
+    const name = S.proj?.name;
+    if (!name || !S.proj.media.hasAudio || S.wave?.name === name) return;
+    S.wave = { name, peaks: null };
+    try {
+        const { rate, peaks } = await api(`/api/peaks?v=${encodeURIComponent(name)}`);
+        const bytes = Uint8Array.from(atob(peaks), c => c.charCodeAt(0));
+        // Scaled to its own loudest moment, so quiet recordings show too.
+        if (S.wave.name === name) S.wave = { name, rate, peaks: bytes, top: bytes.reduce((a, b) => Math.max(a, b), 1) };
+    } catch { /* the track still works without its waveform */ }
+}
+
+/** One bar height (0..1) per pixel of the timeline, kept until the width changes. */
+function waveBars(width) {
+    const w = S.wave;
+    if (!w?.peaks || w.name !== S.proj.name) return null;
+    if (w.width !== width) {
+        const per = (S.proj.media.duration * w.rate) / width;
+        w.bars = Array.from({ length: Math.ceil(width) }, (_, x) => {
+            let m = 0;
+            for (let i = Math.floor(x * per), end = Math.max(i + 1, Math.floor((x + 1) * per)); i < end; i++) m = Math.max(m, w.peaks[i] ?? 0);
+            return m / w.top;
+        });
+        w.width = width;
+    }
+    return w.bars;
+}
+
 /** Applies a change to the edit, records undo, refreshes, and saves. */
 function change(fn, { record = true } = {}) {
     if (!S.edit) return;
@@ -308,6 +566,7 @@ function changeSeq(fn) {
     fn(S.seq);
     if (snap() === before) return;
     pushUndo(before);
+    syncClips();
     S.item = Math.max(0, Math.min(S.item, S.seq.items.length - 1));
     selectItem(S.item, { keepTime: true });
     scheduleSave();
@@ -317,9 +576,10 @@ const snap = () => JSON.stringify(S.seq ?? S.edit);
 function pushUndo(before) { S.undo.push(before); if (S.undo.length > 200) S.undo.shift(); S.redo = []; }
 function restore(text) {
     if (S.seq) {
+        const was = S.seq.items;
         S.seq = JSON.parse(text);
-        S.item = Math.min(S.item, S.seq.items.length - 1);
-        selectItem(S.item, { keepTime: true });
+        syncClips();
+        selectItem(...changedClip(was));
     } else {
         S.edit = JSON.parse(text);
         refresh();
@@ -339,6 +599,8 @@ function itemEdit(i) {
     const e = { version: 1, input: it.input };
     if (it.keep) e.keep = it.keep;
     if (it.zooms) e.zooms = it.zooms;
+    if (it.audio) e.audio = it.audio;
+    if (it.focus) e.focus = it.focus;
     e.captions = S.seq.captions ? { ...S.seq.captions, transcript: "-" } : false;
     if (S.seq.output) e.output = S.seq.output;
     return structuredClone(e);
@@ -348,6 +610,8 @@ function applyItemEdit(e) {
     const it = S.seq.items[S.item];
     if (e.keep) it.keep = e.keep; else delete it.keep;
     if (e.zooms?.length) it.zooms = e.zooms; else delete it.zooms;
+    if (e.audio) it.audio = e.audio; else delete it.audio;
+    if (e.focus) it.focus = e.focus; else delete it.focus;
     if (e.captions) { const { transcript, ...style } = e.captions; S.seq.captions = style; } else S.seq.captions = false;
     if (e.output) S.seq.output = e.output; else delete S.seq.output;
 }
@@ -372,6 +636,7 @@ function selectItem(i, { play = false, keepTime = false } = {}) {
     const same = video.getAttribute("src") === src;
     S.proj = { name: it.input, ...info, outputs: S.seqData.outputs, outStem: S.seqData.outStem };
     S.edit = itemEdit(i);
+    S.shiftDrag = null; loadWave();
     S.selZoom = -1; S.marks = { in: null, out: null }; S.wordSel = null;
     derive();
     // Start on the first kept frame (cuts snap to the frame grid).
@@ -382,7 +647,8 @@ function selectItem(i, { play = false, keepTime = false } = {}) {
         S.pendingPlay = play;
         video.setAttribute("src", src);
     } else if (!keepTime) {
-        video.currentTime = start;
+        // The second half of a split goes on where the first one stopped: a jump would only stutter.
+        if (!(play && Math.abs(video.currentTime - start) < 0.1)) video.currentTime = start;
         if (play) video.play();
     }
     renderSide(); renderBoard(); drawTimeline();
@@ -393,29 +659,23 @@ video.addEventListener("loadedmetadata", () => {
     if (S.pendingPlay) { S.pendingPlay = false; video.play(); }
 });
 
-function moveItem(from, to, { infoMoved = false } = {}) {
+function moveItem(from, to) {
     if (to < 0 || to >= S.seq.items.length || from === to) return;
-    if (!infoMoved) { const [info] = S.seqData.items.splice(from, 1); S.seqData.items.splice(to, 0, info); }
     const wasCurrent = S.item === from;
     S.item = to;
     changeSeq(seq => { const [it] = seq.items.splice(from, 1); seq.items.splice(to, 0, it); });
     if (!wasCurrent) selectItem(to);
 }
 
-async function addClip(name) {
-    if (!name) return;
-    const info = await api(`/api/project?v=${encodeURIComponent(name)}`).catch(e => ({ error: e.message }));
-    const at = S.item + 1;
-    S.seqData.items.splice(at, 0, info.error ? { error: info.error } : { media: info.media, silences: info.silences, activity: info.activity, words: info.words, analyzed: info.analyzed });
-    changeSeq(seq => { seq.items.splice(at, 0, { input: name, title: stem(name) }); });
-    selectItem(at);
-    toast(`Added ${name}: trim it in the Cuts tab`);
-}
+const addClip = name => name && insertVideo(name, "after");
 
 function removeItem(i) {
     if (S.seq.items.length === 1) return toast("A sequence needs at least one clip");
-    S.seqData.items.splice(i, 1);
+    // The clip you were on stays the open one.
+    const open = i === S.item;
+    if (i < S.item) S.item--;
     changeSeq(seq => { seq.items.splice(i, 1); });
+    if (open) selectItem(S.item);
 }
 
 function renderBoard() {
@@ -446,11 +706,7 @@ function renderBoard() {
         card.ondrop = e => {
             e.preventDefault();
             card.classList.remove("drop");
-            if (dragFrom >= 0) {
-                const info2 = S.seqData.items.splice(dragFrom, 1)[0];
-                S.seqData.items.splice(i, 0, info2);
-                moveItem(dragFrom, i, { infoMoved: true });
-            }
+            if (dragFrom >= 0) moveItem(dragFrom, i);
         };
         return card;
     });
@@ -469,7 +725,7 @@ function scheduleSave() {
 async function save() {
     S.saveTimer = null;
     const text = JSON.stringify(S.seq ?? S.edit, null, 2) + "\n";
-    const url = S.seq ? `/api/sequence?s=${encodeURIComponent(S.current)}` : `/api/edit?v=${encodeURIComponent(S.current)}`;
+    const url = S.seq ? `/api/sequence?existing&s=${encodeURIComponent(S.current)}` : `/api/edit?v=${encodeURIComponent(S.current)}`;
     try {
         await api(url, { method: "PUT", body: text });
         S.savedText = text;
@@ -484,35 +740,36 @@ async function save() {
 // ---------- derived preview data (same math as the renderer) ----------
 
 function previewFps() {
-    const want = S.edit?.output?.fps ?? S.proj.media.fps;
+    const want = S.edit?.output?.fps ?? firstMedia().fps;
     return [24, 25, 30, 50, 60].reduce((b, f) => (Math.abs(f - want) < Math.abs(b - want) ? f : b), 30);
 }
 
 function derive() {
     if (!S.proj) return;
     const media = S.proj.media;
+    const words = shiftWords(S.proj.words, shiftNow());
     if (!S.edit) {
-        S.derived = { segments: buildTimeline(undefined, media.duration, 30), zooms: [], cues: [], outW: media.width, outH: media.height };
+        S.derived = { segments: buildTimeline(undefined, media.duration, 30), zooms: [], cues: [], words, outW: media.width, outH: media.height };
         S.derived.outDuration = media.duration;
         layout();
         return;
     }
     const fps = previewFps();
     const segments = buildTimeline(S.edit.keep, media.duration, fps);
-    const zooms = zoomsToOutput(S.edit.zooms ?? [], segments);
+    const zooms = S.seq ? zoomsInSequence(placedClips(fps), S.item) : zoomsToOutput(S.edit.zooms ?? [], segments);
     const c = S.edit.captions;
-    const cues = c && S.proj.words.length
-        ? groupCues(wordsToOutput(S.proj.words, segments), c.maxWords ?? 4, c.maxChars ?? 28)
+    const cues = c && words.length
+        ? groupCues(wordsToOutput(words, segments), c.maxWords ?? 4, c.maxChars ?? 28)
         : [];
     if (S.seq) {
         S.seqOffset = S.seq.items.slice(0, S.item).reduce((n, _, i) => n + itemLength(i), 0);
         S.seqTotal = S.seq.items.reduce((n, _, i) => n + itemLength(i), 0);
     }
     S.derived = {
-        segments, zooms, cues, fps,
+        segments, zooms, cues, words, fps,
         outDuration: outputDuration(segments),
-        outW: S.edit.output?.width ?? media.width,
-        outH: S.edit.output?.height ?? media.height,
+        outW: outSize().width,
+        outH: outSize().height,
     };
     layout();
 }
@@ -537,9 +794,11 @@ function layout() {
     const fw = Math.max(1, Math.floor(outW * k)), fh = Math.max(1, Math.floor(outH * k));
     Object.assign($("frame").style, { width: fw + "px", height: fh + "px" });
     const m = S.proj.media;
-    const fit = Math.min(fw / m.width, fh / m.height);
+    const fit = (filling() ? Math.max : Math.min)(fw / m.width, fh / m.height);
     const pw = m.width * fit, ph = m.height * fit;
-    Object.assign($("pic").style, { width: pw + "px", height: ph + "px", left: (fw - pw) / 2 + "px", top: (fh - ph) / 2 + "px" });
+    S.view = filling() ? fillView({ width: pw, height: ph }, { width: fw, height: fh }, focusNow()) : undefined;
+    Object.assign($("pic").style, { width: pw + "px", height: ph + "px", left: (S.view ? -S.view.left * pw : (fw - pw) / 2) + "px", top: (S.view ? -S.view.top * ph : (fh - ph) / 2) + "px" });
+    markMovable();
     S.frameH = fh;
     styleCaptions();
     paint();
@@ -572,7 +831,7 @@ function paint() {
     S.now = t;
 
     let z = { scale: 1, left: 0, top: 0 };
-    if (live && ot != null) z = zoomAt(S.derived.zooms, ot);
+    if (live && ot != null && !dragOf()) z = zoomAt(S.derived.zooms, ot, S.view);
     video.style.transform = z.scale > 1.0001 ? `scale(${z.scale}) translate(${-z.left * 100}%, ${-z.top * 100}%)` : "";
     S.zoomNow = z;
 
@@ -612,7 +871,7 @@ function paint() {
 
 let lastWord = -1;
 function highlightWord(t) {
-    const words = S.proj?.words ?? [];
+    const words = S.derived?.words ?? [];
     const i = t == null ? -1 : words.findIndex(w => t >= w.start && t < w.end);
     if (i === lastWord) return;
     document.querySelector("#words span.now")?.classList.remove("now");
@@ -631,6 +890,8 @@ function tick() {
             else video.pause();
         }
     }
+    syncSound();
+    syncVolume();
     if (S.proj) paint();
     drawTimeline();
     requestAnimationFrame(tick);
@@ -674,10 +935,109 @@ function setMode(mode) {
     }
 }
 
+// ---------- filling the frame ----------
+
+/** Size of the output frame. A combined video takes the size of its first clip unless it sets one. */
+function outSize() {
+    const { width, height } = S.edit?.output ?? {};
+    const m = firstMedia();
+    return { width: width ?? m.width, height: height ?? m.height };
+}
+const filling = () => S.edit?.output?.fit === "fill";
+/** Whether a picture has another shape than the frame, beyond a rounded pixel. */
+function otherShape(media) {
+    const v = fillView(media, outSize());
+    return Math.min(v.width, v.height) < 0.995;
+}
+
+let frameDrag = null; // the picture being dragged: which clip, where it was taken, and the focus so far
+const clipKey = () => `${S.current}/${S.item}`;
+/** The drag in progress, if it belongs to the clip on screen (playback may have moved on to the next). */
+const dragOf = () => (frameDrag?.moved && frameDrag.key === clipKey() ? frameDrag : null);
+const focusNow = () => dragOf()?.focus ?? S.edit?.focus;
+
+function markMovable() {
+    const movable = filling() && otherShape(S.proj.media);
+    const pic = $("pic");
+    pic.classList.toggle("movable", movable && !S.edit.zooms?.[S.selZoom]);
+    pic.classList.toggle("moving", !!dragOf());
+    // A finger moves the picture along the side that is cropped, and still scrolls the page along the other.
+    pic.style.touchAction = !movable ? "" : S.view.width < S.view.height ? "pan-y" : "pan-x";
+}
+
+/** Drag the picture to choose what stays in view. A click without moving still aims the selected zoom. */
+$("pic").addEventListener("pointerdown", e => {
+    frameDrag = null;
+    if (e.button || !e.isPrimary || S.mode !== "live" || !filling() || !otherShape(S.proj.media)) return;
+    frameDrag = { key: clipKey(), x: e.clientX, y: e.clientY, view: S.view, moved: false };
+});
+$("pic").addEventListener("pointermove", e => {
+    const d = frameDrag;
+    if (!d || d.done || !e.isPrimary) return;
+    if (!e.buttons) { frameDrag = null; return; } // let go outside the picture
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!d.moved) {
+        if (Math.hypot(dx, dy) < 4) return;
+        d.moved = true;
+        $("pic").setPointerCapture(e.pointerId);
+    }
+    if (!dragOf()) return;
+    const { clientWidth: width, clientHeight: height } = $("pic");
+    const frame = { width: $("frame").clientWidth, height: $("frame").clientHeight };
+    const mid = v => ({ x: v.left + v.width / 2, y: v.top + v.height / 2 });
+    const from = mid(d.view);
+    // Read back from the view, so that a drag past the edge doesn't have to be undone first.
+    const to = mid(fillView({ width, height }, frame, { x: from.x - dx / width, y: from.y - dy / height }));
+    // Only the cropped side can move; the other keeps its value for another output shape.
+    d.focus = { x: 0.5, y: 0.5, ...S.edit.focus, ...(d.view.width < d.view.height ? { x: r3(to.x) } : { y: r3(to.y) }) };
+    layout();
+});
+const endFrameDrag = save => () => {
+    const d = dragOf();
+    if (!d || d.done) return;
+    const { focus } = d;
+    // The drag stays known until the next press, for the click that follows it.
+    frameDrag = { moved: true, done: true };
+    if (save) setFocus(focus);
+    layout();
+};
+$("pic").addEventListener("pointerup", endFrameDrag(true));
+$("pic").addEventListener("pointercancel", endFrameDrag(false));
+$("pic").addEventListener("click", e => { if (frameDrag?.moved) e.stopImmediatePropagation(); frameDrag = null; }, true);
+
+function setFocus(focus) {
+    change(e => {
+        if (focus && (focus.x !== 0.5 || focus.y !== 0.5)) e.focus = focus; else delete e.focus;
+    });
+}
+
+/** Fit or fill, in the Output tab. Only there when some picture has another shape than the output. */
+function fitCard() {
+    const clips = S.seq ? S.seqData.items.map(i => i.media).filter(Boolean) : [S.proj.media];
+    if (!clips.some(otherShape)) return "";
+    const fill = filling();
+    const setFit = on => change(e => {
+        e.output = { ...e.output };
+        if (on) e.output.fit = "fill"; else delete e.output.fit;
+        if (!Object.keys(e.output).length) delete e.output;
+    });
+    const here = otherShape(S.proj.media);
+    return el("div", { className: "card", id: "fitcard" },
+        el("div", { className: "row" },
+            el("span", { className: "seg" },
+                el("button", { textContent: "Fit (black bars)", className: fill ? "" : "on", title: "Show the whole picture, with black bars beside it", onclick: () => setFit(false) }),
+                el("button", { textContent: "Fill (crop)", className: fill ? "on" : "", title: "Cover the whole frame and crop what sticks out", onclick: () => setFit(true) })),
+            fill && here ? el("button", { textContent: "Center", title: "Keep the middle of the picture in view", disabled: !S.edit.focus, onclick: () => setFocus(null) }) : ""),
+        fill ? el("p", { className: "hint", textContent: here
+            ? `Drag the picture in the player (Live edit) to choose what stays in view${S.seq ? ". Each clip has its own." : "."}`
+            : "This clip already has the shape of the output, so nothing is cropped." }) : "",
+    );
+}
+
 // ---------- timeline ----------
 
 const tl = $("timeline");
-const ROWS = { ruler: [0, 16], cuts: [20, 26], zooms: [52, 18], words: [76, 14], activity: [96, 14] };
+const ROWS = { ruler: [0, 16], cuts: [20, 26], audio: [50, 32], zooms: [88, 18], words: [112, 14], activity: [132, 14] };
 
 function tlX(t) { return 10 + (t / S.proj.media.duration) * (tl.clientWidth - 20); }
 function tlT(x) { return ((x - 10) / (tl.clientWidth - 20)) * S.proj.media.duration; }
@@ -692,7 +1052,8 @@ function drawTimeline() {
     if (!S.proj) return;
     const dur = S.proj.media.duration;
     const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-    const C = { dim: css("--dim"), line: css("--line"), keep: css("--keep"), cut: css("--cut"), zoom: css("--zoom"), accent: css("--accent"), warn: css("--warn") };
+    const C = { dim: css("--dim"), line: css("--line"), keep: css("--keep"), cut: css("--cut"), zoom: css("--zoom"), accent: css("--accent"), warn: css("--warn"), sound: css("--sound") };
+    const shift = shiftNow();
 
     // ruler
     g.fillStyle = C.dim; g.font = "10px system-ui"; g.textBaseline = "top";
@@ -705,7 +1066,7 @@ function drawTimeline() {
 
     // labels
     g.fillStyle = C.dim;
-    const label = (txt, row) => g.fillText(txt, 12, ROWS[row][0] + 1);
+    const label = (txt, row) => { g.fillStyle = C.dim; g.fillText(txt, 12, ROWS[row][0] + 1); };
 
     // cuts row: kept footage over a red "cut" background
     const [cy, ch] = ROWS.cuts;
@@ -713,7 +1074,30 @@ function drawTimeline() {
     g.fillStyle = C.keep;
     for (const s of S.derived.segments) g.fillRect(tlX(s.start), cy, Math.max(1, tlX(s.end) - tlX(s.start)), ch);
     g.fillStyle = "#0006";
-    for (const s of S.proj.silences) g.fillRect(tlX(s.start), cy + ch - 5, Math.max(1, tlX(s.end) - tlX(s.start)), 5);
+    for (const s of S.proj.silences) {
+        const a = Math.max(0, s.start + shift), b = Math.min(dur, s.end + shift);
+        if (b > a) g.fillRect(tlX(a), cy + ch - 5, Math.max(1, tlX(b) - tlX(a)), 5);
+    }
+
+    // sound: drag it to play earlier or later than the picture
+    const [sy, sh] = ROWS.audio;
+    if (S.proj.media.hasAudio) {
+        const left = tlX(Math.max(0, shift)), right = tlX(Math.min(dur, dur + shift));
+        g.fillStyle = C.line; g.fillRect(tlX(0), sy, tlX(dur) - tlX(0), sh);
+        g.fillStyle = C.sound + "2e"; g.fillRect(left, sy, right - left, sh);
+        const bars = waveBars(w - 20);
+        if (bars) {
+            g.fillStyle = C.sound;
+            const from = tlX(shift);
+            for (let i = 0; i < bars.length; i++) {
+                const x = from + i, bh = Math.max(1, bars[i] * (sh - 4));
+                if (x >= left && x < right) g.fillRect(x, sy + (sh - bh) / 2, 1, bh);
+            }
+        }
+        const text = shift ? shiftText(shift) : "Sound: drag left or right to move it";
+        g.fillStyle = "#000b"; g.fillRect(12, sy + 2, g.measureText(text).width + 8, 14);
+        g.fillStyle = "#fff"; g.fillText(text, 16, sy + 4);
+    } else label("no sound", "audio");
 
     // zooms
     const [zy, zh] = ROWS.zooms;
@@ -728,7 +1112,7 @@ function drawTimeline() {
     // words
     const [wy, wh] = ROWS.words;
     g.fillStyle = C.dim + "aa";
-    for (const wd of S.proj.words) g.fillRect(tlX(wd.start), wy, Math.max(1, tlX(wd.end) - tlX(wd.start) - 0.5), wh);
+    for (const wd of S.derived.words) g.fillRect(tlX(wd.start), wy, Math.max(1, tlX(wd.end) - tlX(wd.start) - 0.5), wh);
     if (!S.proj.words.length) label("no transcript", "words");
 
     // on-screen activity
@@ -754,6 +1138,8 @@ function drawTimeline() {
 }
 
 let dragging = false;
+let grab = null; // the sound track being dragged: where it was taken, and the shift it had
+const onSound = e => e.offsetY >= ROWS.audio[0] && e.offsetY < ROWS.audio[0] + ROWS.audio[1] && canShift();
 tl.addEventListener("pointerdown", e => {
     if (!S.proj) return;
     const t = tlT(e.offsetX);
@@ -762,12 +1148,32 @@ tl.addEventListener("pointerdown", e => {
         const i = (S.edit.zooms ?? []).findIndex(z => t >= z.start && t <= z.end);
         if (i >= 0) { selectZoom(i); seek(S.edit.zooms[i].start); return; }
     }
-    dragging = true;
     tl.setPointerCapture(e.pointerId);
+    if (onSound(e)) { grab = { start: e.offsetX, x: e.offsetX, shift: shiftNow(), moved: false }; return; }
+    dragging = true;
     seek(t);
 });
-tl.addEventListener("pointermove", e => { if (dragging) seek(tlT(e.offsetX)); });
-tl.addEventListener("pointerup", () => { dragging = false; });
+tl.addEventListener("pointermove", e => {
+    if (dragging) seek(tlT(e.offsetX));
+    if (!grab) { tl.style.cursor = S.proj && onSound(e) ? "ew-resize" : ""; return; }
+    if (!grab.moved && Math.abs(e.offsetX - grab.start) < 3) return;
+    grab.moved = true;
+    // The sound follows the pointer. On a long video 1 pixel would be too coarse a step; Shift makes it finer still.
+    const step = Math.min(tlT(1) - tlT(0), 0.04) / (e.shiftKey ? 5 : 1);
+    grab.shift = Math.max(-MAX_SHIFT, Math.min(MAX_SHIFT, grab.shift + (e.offsetX - grab.x) * step));
+    grab.x = e.offsetX;
+    tryShift(grab.shift);
+});
+tl.addEventListener("pointerup", e => {
+    dragging = false;
+    if (grab?.moved) setShift(shiftNow());
+    else if (grab) seek(tlT(e.offsetX));
+    grab = null;
+});
+tl.addEventListener("pointercancel", () => {
+    dragging = false;
+    if (grab) { grab = null; S.shiftDrag = null; refresh(); }
+});
 tl.addEventListener("dblclick", e => {
     // Double-click a red (cut) area to bring that footage back.
     if (!S.edit || e.offsetY < ROWS.cuts[0] || e.offsetY > ROWS.cuts[0] + ROWS.cuts[1]) return;
@@ -810,7 +1216,7 @@ function renderSide() {
     $("actions").style.gridTemplateColumns = S.seq ? "1fr 1fr 1fr" : "";
     if (S.seq && (S.tab === "plan" || S.tab === "json")) { pane.replaceChildren(S.tab === "plan" ? planPane() : jsonPane()); return; }
     if (!S.proj) { pane.replaceChildren(); return; }
-    if (!S.edit) {
+    if (!S.edit && !(S.tab === "audio" && canShift())) {
         pane.replaceChildren(
             el("p", { className: "hint", textContent: S.proj.editError ? `The edit file has an error: ${S.proj.editError}` : "No edit yet." }),
             el("p", { className: "hint", textContent: S.proj.analyzed ? "Click Auto plan to draft one from the analysis." : "Click Analyze, then Auto plan. Or ask Claude Code to edit this video; changes appear here live." }),
@@ -818,7 +1224,7 @@ function renderSide() {
         if (S.proj.editError && S.tab === "json") pane.append(jsonPane());
         return;
     }
-    const body = ({ cuts: cutsPane, zooms: zoomsPane, captions: captionsPane, output: outputPane, json: jsonPane })[S.tab]();
+    const body = ({ cuts: cutsPane, zooms: zoomsPane, captions: captionsPane, audio: audioPane, output: outputPane, json: jsonPane })[S.tab]();
     if (S.seq && S.tab !== "output") {
         const it = S.seq.items[S.item];
         pane.replaceChildren(el("p", { className: "hint", innerHTML: "" }, el("b", { textContent: `Clip ${S.item + 1}: ${it.title || stem(it.input)}` }), ` (${it.input})${S.tab === "captions" ? ". Caption style applies to the whole video." : ""}`), body);
@@ -839,7 +1245,7 @@ function planPane() {
     const scriptSel = el("select", {}, el("option", { value: "", textContent: "no script (recording order)" }),
         ...S.scripts.map(n => el("option", { value: n, textContent: n, selected: n === seq.script })));
     return el("div", {},
-        el("p", { className: "hint", innerHTML: `<b>${seq.items.length}</b> clips, <b>${fmt(S.seqTotal ?? 0)}</b> long${seq.script ? `, planned from <b>${seq.script}</b>` : ""}. Drag clips in the strip below the player to reorder; click one to trim, zoom or caption it.` }),
+        el("p", { className: "hint", textContent: `${seq.items.length} clips, ${fmt(S.seqTotal ?? 0)} long${seq.script ? `, planned from ${seq.script}` : ""}. Drag clips in the strip below the player to reorder; click one to trim, zoom or caption it.` }),
         seq.unmatched?.length ? el("div", { className: "card warn" },
             el("h4", { textContent: `Script lines not found in any clip (${seq.unmatched.length})` }),
             ...seq.unmatched.map(u => el("div", { className: "s", textContent: `• ${u}` })),
@@ -966,7 +1372,7 @@ $("pic").addEventListener("click", e => {
 
 function captionsPane() {
     const c = S.edit.captions || null;
-    const words = S.proj.words;
+    const words = S.derived.words;
     const transcript = S.seq ? "-" : c?.transcript ?? (words.length ? `${stem(S.current)}.transcript.json` : null);
     const set = (k, v) => change(e => { e.captions[k] = v; });
     const segs = S.derived.segments;
@@ -1010,6 +1416,28 @@ function captionsPane() {
     );
 }
 
+function audioPane() {
+    if (!S.proj.media.hasAudio) return el("p", { className: "hint", textContent: "This video has no sound." });
+    const v = shiftNow();
+    const step = d => el("button", { textContent: `${d > 0 ? "+" : "−"}${Math.abs(d)}`, title: `${Math.abs(d)} s ${d > 0 ? "later" : "earlier"}`, onclick: () => setShift(shiftNow() + d) });
+    const slider = el("input", { id: "shift", type: "range", min: -MAX_SHIFT, max: MAX_SHIFT, step: 0.01, value: v });
+    slider.oninput = () => tryShift(Number(slider.value));
+    slider.onchange = () => setShift(Number(slider.value));
+    return el("div", {},
+        el("div", { className: "card" },
+            el("div", { id: "shiftnow", textContent: shiftText(v) }),
+            slider,
+            el("div", { className: "row", style: "justify-content:space-between" },
+                el("span", { className: "hint", textContent: "3 s earlier" }), el("span", { className: "hint", textContent: "3 s later" })),
+            el("div", { className: "row" }, step(-0.1), step(-0.01), num(v, setShift, { step: 0.01, min: -MAX_SHIFT, max: MAX_SHIFT }), step(0.01), step(0.1),
+                el("button", { textContent: "Reset", disabled: !v, onclick: () => setShift(0) })),
+        ),
+        el("p", { className: "hint", textContent: "Or drag the sound track on the timeline (hold Shift for small steps). Play the video while you move it, and stop when lips and voice match." }),
+        el("p", { className: "hint", textContent: "Captions move with the sound. Cuts and zooms stay with the picture: if pauses were cut before you moved the sound, click Auto plan again. It keeps the sound where you put it." }),
+        ...volumeCards(),
+    );
+}
+
 function outputPane() {
     const o = S.edit.output ?? {};
     const m = S.proj.media;
@@ -1028,6 +1456,7 @@ function outputPane() {
             el("label", { textContent: "width" }), num(o.width ?? m.width, v => setOut(out => { out.width = Math.round(v); out.height ??= m.height; }), { step: 2, min: 2 }),
             el("label", { textContent: "height" }), num(o.height ?? m.height, v => setOut(out => { out.height = Math.round(v); out.width ??= m.width; }), { step: 2, min: 2 }),
         ),
+        fitCard(),
         el("div", { className: "row" }, el("label", { textContent: "fps" }),
             el("select", { onchange: e => setOut(out => { if (e.target.value) out.fps = Number(e.target.value); else delete out.fps; }) },
                 el("option", { value: "", textContent: "auto", selected: !o.fps }),
@@ -1035,7 +1464,7 @@ function outputPane() {
         el("div", { className: "row" }, el("label", { textContent: "quality" }), num(o.crf ?? 20, v => setOut(out => { out.crf = Math.round(v); }), { step: 1, min: 10, max: 40 }),
             el("span", { className: "hint", textContent: "crf, lower = better" })),
         el("div", { className: "row" }, el("label", { textContent: "file" }),
-            el("input", { value: o.path ?? "", placeholder: `${stem(S.current)}.edited.mp4`, onchange: e => setOut(out => { if (e.target.value) out.path = e.target.value; else delete out.path; }) })),
+            el("input", { value: o.path ?? "", placeholder: `${S.proj.outStem}.edited.mp4`, onchange: e => setOut(out => { if (e.target.value) out.path = e.target.value; else delete out.path; }) })),
     );
 }
 
@@ -1116,23 +1545,23 @@ async function loadVideos() {
     S.scripts = data.scripts;
     const list = $("videos");
     list.replaceChildren(
-        el("div", { className: "side-h", textContent: "Merged videos" }),
+        el("div", { className: "side-h", textContent: "Combined videos" }),
         ...S.sequences.map(q => {
             const outStem = q.name.replace(/\.sequence\.json$/, "");
             const item = el("div", { className: "item" + (q.name === S.current ? " sel" : ""), onclick: () => openSequence(q.name) },
-                el("div", { className: "row" }, el("span", { textContent: outStem }), dlIcon(q.name, `Download the sequence file ${q.name}`)),
+                el("div", { className: "row" }, el("span", { textContent: outStem }), fileTools(q.name, dlIcon(q.name, `Download the sequence file ${q.name}`))),
                 el("div", { className: "badges" }, el("span", { className: "badge", textContent: "sequence" }), renderedBadge(q.edited, outStem)));
             item.dataset.name = q.name;
             return item;
         }),
-        el("button", { textContent: "+ Merge videos…", onclick: openMerge, disabled: !S.videos.length }),
+        el("button", { textContent: "+ Combine videos…", onclick: openMerge, disabled: !S.videos.length }),
         el("div", { className: "side-h", textContent: "Videos" }),
         el("button", { textContent: "+ Upload videos…", onclick: () => $("upload").click(), disabled: S.uploading }),
     );
     list.append(...S.videos.map(v => el("div", {
         className: "item" + (v.name === S.current ? " sel" : ""),
         onclick: () => open(v.name),
-    }, el("div", { className: "row" }, el("span", { textContent: v.name }), dlIcon(v.name)), el("div", { className: "badges" },
+    }, el("div", { className: "row" }, el("span", { textContent: v.name }), fileTools(v.name, dlIcon(v.name))), el("div", { className: "badges" },
         el("span", { className: "badge" + (v.analyzed ? " ok" : ""), textContent: "analyzed" }),
         el("span", { className: "badge" + (v.edit ? " ok" : ""), textContent: "edit" }),
         renderedBadge(v.edited, stem(v.name)),
@@ -1156,7 +1585,9 @@ async function open(name, { keepPlace = false } = {}) {
         setMode("live");
     }
     S.edit = proj.edit ? structuredClone(proj.edit) : null;
+    S.shiftDrag = null; loadWave();
     S.savedText = proj.editText;
+    renderBoard();
     $("empty").hidden = true; $("frame").hidden = false;
     if (proj.editError) setStatus(`Edit file error: ${proj.editError}`, true);
     else setStatus(proj.edit ? `Editing ${stem(name)}.edit.json` : "No edit yet");
@@ -1174,6 +1605,7 @@ function markSelected() {
 async function openSequence(name, { keepPlace = false } = {}) {
     const data = await api(`/api/sequence?s=${encodeURIComponent(name)}`);
     const switching = name !== S.current || !S.seq;
+    if (!switching && keepPlace && S.saveTimer) return; // changed again meanwhile, see onFiles
     S.current = name;
     S.seqData = data;
     S.scripts = data.scripts;
@@ -1188,6 +1620,7 @@ async function openSequence(name, { keepPlace = false } = {}) {
         return;
     }
     S.seq = data.seq;
+    data.seq.items.forEach((it, i) => clipInfo.set(it.input, data.items[i]));
     if (switching) {
         S.undo = []; S.redo = []; S.item = 0; S.tab = "plan";
         history.replaceState(null, "", `#seq=${encodeURIComponent(name)}`);
@@ -1204,11 +1637,14 @@ async function openSequence(name, { keepPlace = false } = {}) {
 async function onFiles(names) {
     await loadVideos();
     if (!S.current) return;
+    if (![...S.videos, ...S.sequences].some(v => v.name === S.current)) return leave(S.current);
     if (S.seqData) {
         const stems = [S.seqData.outStem, ...(S.seq?.items ?? []).map(i => stem(i.input.split("/").pop()))];
         if (!names.some(n => n === S.current || stems.some(s => n.startsWith(s + ".")))) return;
-        const data = await api(`/api/sequence?s=${encodeURIComponent(S.current)}`).catch(() => null);
-        if (!data) return;
+        const name = S.current;
+        const data = await api(`/api/sequence?s=${encodeURIComponent(name)}`).catch(() => null);
+        // A change that is not saved yet is newer than the file. Saving it brings us back here.
+        if (!data || S.current !== name || !S.seqData || S.saveTimer) return;
         const ownSave = data.text === S.savedText;
         const outputsChanged = JSON.stringify(data.outputs) !== JSON.stringify(S.seqData.outputs);
         if (ownSave && !outputsChanged && JSON.stringify(data.items) === JSON.stringify(S.seqData.items)) return;
@@ -1220,8 +1656,9 @@ async function onFiles(names) {
     }
     const s = stem(S.current);
     if (!names.some(n => n === S.current || n.startsWith(s + "."))) return;
-    const before = S.proj;
-    const proj = await api(`/api/project?v=${encodeURIComponent(S.current)}`);
+    const before = S.proj, name = S.current;
+    const proj = await api(`/api/project?v=${encodeURIComponent(name)}`).catch(() => null);
+    if (!proj || S.current !== name || S.seqData) return;
     const ownSave = proj.editText != null && proj.editText === S.savedText;
     const outputsChanged = JSON.stringify(proj.outputs) !== JSON.stringify(before?.outputs);
     if (ownSave && !outputsChanged && proj.analyzed === before?.analyzed && proj.words.length === before?.words.length) return;
@@ -1247,30 +1684,343 @@ function connect() {
         if (msg.type === "hello") { showJob(msg.job); if (S.current) onFiles([S.current]); }
         if (msg.type === "job") showJob(msg.job);
         if (msg.type === "files") onFiles(msg.names);
+        if (msg.type === "deleted") onDeleted(msg);
+        if (msg.type === "renamed") onRenamed(msg);
     };
 }
 
 // ---------- wiring ----------
 
+// ---------- combining and splicing ----------
+
+/** Media, transcript and so on by file name, so undo, split and reorder have no second list to keep in step. */
+const clipInfo = new Map();
+function syncClips() {
+    S.seqData.items = S.seq.items.map(it => clipInfo.get(it.input) ?? { error: `${it.input} is not loaded yet` });
+}
+
+/** The first clip sets the size and frame rate of a combined video. */
+function firstMedia() { return (S.seq && S.seqData.items[0]?.media) || S.proj.media; }
+
+const placedClips = fps => S.seq.items.map((it, i) => ({
+    input: it.input, zooms: it.zooms, segments: buildTimeline(it.keep, S.seqData.items[i]?.media?.duration ?? 0, fps),
+}));
+
+/** After undo or redo: the clip that changed, and at the same moment if that moment is in it. For selectItem. */
+function changedClip(was) {
+    const now = S.seq.items, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    let from = 0, end = 0;
+    while (from < now.length && from < was.length && same(now[from], was[from])) from++;
+    if (from === now.length && from === was.length) return [S.item, { keepTime: true }];
+    while (end < Math.min(now.length, was.length) - from && same(now.at(-1 - end), was.at(-1 - end))) end++;
+    const clips = placedClips(30);
+    for (let i = from; i < Math.max(from + 1, now.length - end) && i < now.length; i++) {
+        if (now[i].input === S.proj?.name && toOutput(clips[i].segments, video.currentTime) != null) return [i, { keepTime: true }];
+    }
+    return [Math.min(from, now.length - 1), {}];
+}
+
+const splitAt = (it, i, t) => splitItem(it, t, S.seqData.items[i].media.duration, previewFps());
+const notLive = () => S.mode !== "live" && (toast("Switch to Live edit first: this is a finished render"), true);
+
+function splitHere(t = video.currentTime) {
+    if (!S.proj || notLive()) return;
+    video.pause();
+    if (!S.seq) return openAdd(true);
+    const { left, right } = splitAt(S.seq.items[S.item], S.item, t);
+    if (!left || !right) return toast(`Nothing of this clip plays ${left ? "after" : "before"} this point. Move the playhead into the clip, then split.`);
+    const at = S.item;
+    S.item = at + 1;
+    changeSeq(seq => { seq.items.splice(at, 1, left, right); });
+    selectItem(at + 1);
+    toast("Split in two. Together they still play the same.");
+}
+
+/** Adds a video to the open sequence: "here" (at source time `t` of the open clip), "before", "after" or "end". */
+async function insertVideo(name, where, t = 0) {
+    const file = S.current, text = snap(), i = S.item;
+    const info = await api(`/api/project?v=${encodeURIComponent(name)}`).catch(e => ({ error: e.message }));
+    if (info.error) return toast(info.error);
+    if (S.current !== file || snap() !== text) return toast("The video changed in the meantime. Add it again.");
+    const { media, silences, activity, analyzed, words } = info;
+    if (!clipInfo.get(name)?.media) clipInfo.set(name, { media, silences, activity, analyzed, words, error: null });
+    const item = itemFromEdit(name, stem(name), info.edit);
+    if (allEven()) item.audio = { ...item.audio, normalize: true };
+    const open = S.seq.items[i];
+    let at = { before: i, end: S.seq.items.length }[where] ?? i + 1;
+    const parts = where === "here" ? splitAt(open, i, t) : {};
+    if (where === "here" && !parts.left) at = i;
+    S.item = at;
+    changeSeq(seq => {
+        if (parts.left && parts.right) seq.items.splice(i, 1, parts.left, item, parts.right);
+        else seq.items.splice(at, 0, item);
+    });
+    selectItem(at);
+    toast(info.editError ? `Added ${name} whole. Its edit can't be used: ${info.editError}` : `Added ${name}${info.edit ? " with its own edit" : ""}`);
+}
+
+/** Makes a combined video of these, in a new file, and opens it. The videos and their edits stay as they are. */
+async function combine(videos, name) {
+    // The edit on screen may be a moment ahead of its file, and the file is what gets combined.
+    if (S.saveTimer) { clearTimeout(S.saveTimer); await save(); }
+    if (S.saveError && !S.seq && videos.includes(S.current)) throw new Error(`The current edit is not saved: ${S.saveError}`);
+    const made = await api("/api/combine", { method: "POST", body: JSON.stringify({ videos, name }) });
+    await loadVideos();
+    await openSequence(made.name);
+    if (made.ignored.length) toast(`Joined whole, because the edit can't be used: ${made.ignored.join("; ")}`);
+    return made;
+}
+
+/** The dialog that adds a video to what is open. From "Split here" on a single video it also offers only the split. */
+function openAdd(split = false) {
+    if (!S.proj || notLive()) return;
+    video.pause();
+    const t = video.currentTime, single = !S.seq;
+    const what = single ? "video" : "clip";
+    $("a-title").textContent = split ? "Split here, and put a video in between?" : "Add another video";
+    $("a-hint").textContent = single
+        ? `This makes a new combined video that starts with ${S.current} as it is edited now. ${S.current} and its own edit stay as they are.`
+        : "The video you add brings its own edit, if it has one.";
+    $("a-where").replaceChildren(...[["here", `here, at ${fmt(t)} (splits the ${what})`], ["before", `before this ${what}`], ["after", `after this ${what}`], ...(single ? [] : [["end", "at the end"]])]
+        .map(([value, textContent]) => el("option", { value, textContent })));
+    $("a-where").value = split ? "here" : "after";
+    $("a-split").hidden = !split;
+    const start = async then => {
+        $("addvid").close();
+        try {
+            if (single) await combine([S.current]);
+            await then();
+        } catch (e) { toast(e.message); }
+    };
+    $("a-split").onclick = () => {
+        const { left, right } = splitItem(itemFromEdit(S.current, "", S.edit), t, S.proj.media.duration, previewFps());
+        if (!left || !right) return toast(`Nothing plays ${left ? "after" : "before"} this point. Move the playhead, then split.`);
+        start(() => splitHere(t));
+    };
+    $("a-videos").replaceChildren(...S.videos.map(v => el("button", { textContent: v.name, onclick: () => { const where = $("a-where").value; start(() => insertVideo(v.name, where, t)); } })));
+    $("addvid").showModal();
+}
+
+/** Videos ticked in the Combine dialog, in playing order. */
+let picked = [];
+function renderPicks() {
+    const move = (i, d) => { [picked[i], picked[i + d]] = [picked[i + d], picked[i]]; renderPicks(); };
+    const rest = S.videos.map(v => v.name).filter(n => !picked.includes(n));
+    $("m-videos").replaceChildren(...[...picked, ...rest].map((name, i) => {
+        const on = i < picked.length;
+        const box = el("input", { type: "checkbox", value: name, checked: on, onchange: () => { 
+            picked = on ? picked.filter(n => n !== name) : [...picked, name];
+            renderPicks();
+            [...$("m-videos").querySelectorAll("input")].find(b => b.value === name).focus();
+        } });
+        return el("div", { className: "pick" }, el("span", { className: "n", textContent: on ? i + 1 : "" }), el("label", {}, box, ` ${name}`),
+            ...(on ? [el("button", { textContent: "↑", title: "Earlier", disabled: i === 0, onclick: () => move(i, -1) }), el("button", { textContent: "↓", title: "Later", disabled: i === picked.length - 1, onclick: () => move(i, 1) })] : []));
+    }));
+    const auto = $("m-auto").checked;
+    $("m-scriptrow").hidden = !auto;
+    $("m-go").textContent = auto ? "Plan it" : "Combine";
+    $("m-go").disabled = picked.length < (auto ? 1 : 2);
+}
+
 function openMerge() {
-    const list = $("m-videos");
-    list.replaceChildren(...S.videos.map(v => el("label", {}, el("input", { type: "checkbox", value: v.name, checked: true }), " ", v.name)));
+    picked = !S.seq && S.videos.some(v => v.name === S.current) ? [S.current] : [];
+    $("m-auto").checked = false;
     $("m-script").replaceChildren(el("option", { value: "", textContent: "none: use recording order" }), ...S.scripts.map(n => el("option", { value: n, textContent: n })));
     if (S.scripts.length) $("m-script").value = S.scripts[0];
-    $("m-name").value = S.scripts.length ? stem(S.scripts[0]) : "merged";
+    $("m-name").value = "";
+    renderPicks();
     $("merge").showModal();
 }
-$("m-script").onchange = () => { if ($("m-script").value) $("m-name").value = stem($("m-script").value); };
+$("m-auto").onchange = renderPicks;
 $("m-cancel").onclick = () => $("merge").close();
 $("m-go").onclick = async () => {
-    const videos = [...$("m-videos").querySelectorAll("input:checked")].map(i => i.value);
-    if (!videos.length) return toast("Pick at least one clip");
-    const name = ($("m-name").value.trim() || "merged").replace(/\.sequence\.json$/, "") + ".sequence.json";
+    const typed = $("m-name").value.trim().replace(/\.sequence\.json$/, "");
+    if (!$("m-auto").checked) {
+        $("merge").close();
+        return combine(picked, typed).catch(e => toast(e.message));
+    }
+    const script = $("m-script").value;
+    const name = (typed || (script ? stem(script) : "combined")) + ".sequence.json";
     if (S.sequences.some(q => q.name === name) && !confirm(`${name} exists. Replace it?`)) return;
     $("merge").close();
-    await startAssemble(name, videos, $("m-script").value);
-    toast("Planning… this transcribes clips that haven't been analyzed yet");
+    await startAssemble(name, picked, script);
+    toast("Planning… this transcribes videos that haven't been analyzed yet");
 };
+new ResizeObserver(layout).observe($("stage"));
+$("split").onclick = () => splitHere();
+$("addvideo").onclick = () => openAdd();
+$("a-cancel").onclick = () => $("addvid").close();
+// A clip kept to its very end stops the player there, before tick() sees a cut to jump over.
+video.addEventListener("ended", () => {
+    if (video.ended && S.mode === "live" && S.seq && S.item < S.seq.items.length - 1 && S.pendingSeek == null) selectItem(S.item + 1, { play: true });
+});
+
+// ---------- deleting and renaming ----------
+
+const ICONS = {
+    rename: "M10.5 3.5l2 2M3 13l.7-2.8 7.6-7.6a1.2 1.2 0 0 1 1.7 0l.4.4a1.2 1.2 0 0 1 0 1.7l-7.6 7.6z",
+    erase: "M2.5 4.5h11M6 4.5v-2h4v2M4 4.5l.6 9h6.8l.6-9M6.7 7v4M9.3 7v4",
+};
+/** The small buttons beside a name in the list. */
+function fileTools(name, ...first) {
+    const button = (kind, title, onclick) => {
+        const b = el("button", { title, className: kind === "erase" ? "danger" : "", onclick: e => { e.stopPropagation(); onclick(name).catch(err => toast(err.message)); } });
+        b.ariaLabel = title;
+        b.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONS[kind]}"/></svg>`;
+        return b;
+    };
+    return el("span", { className: "tools" }, ...first, button("rename", `Rename ${shownName(name)}`, askRename), button("erase", `Delete ${shownName(name)}…`, askDelete));
+}
+
+const isSeq = name => name.endsWith(".sequence.json");
+const shownName = name => name.replace(/\.sequence\.json$/, "");
+const fileSize = n => n < 1000 ? `${n} B` : n < 1e6 ? `${(n / 1e3).toFixed(0)} kB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`;
+/** Writes a change that is still waiting, so it isn't written after the files are gone or renamed. */
+async function saveNow() { if (S.saveTimer) { clearTimeout(S.saveTimer); await save(); } }
+
+async function askDelete(name) {
+    await saveNow();
+    const list = await api(`/api/files?name=${encodeURIComponent(name)}`);
+    const seq = isSeq(name);
+    const table = files => el("div", { className: "list" }, ...files.map(f => el("div", {}, el("span", { textContent: f.name }), el("span", { textContent: f.link ? "link" : fileSize(f.size) }))));
+    const total = files => files.some(f => !f.link) ? ` (${fileSize(files.reduce((n, f) => n + (f.link ? 0 : f.size), 0))})` : "";
+    const say = textContent => el("p", { className: "hint", textContent });
+    const work = seq ? "Exports" : "Edit and exports";
+    $("e-title").textContent = `Delete ${shownName(name)}?`;
+    $("e-body").replaceChildren(
+        el("div", { className: "side-h", textContent: work }),
+        list.work.length ? table(list.work) : say("None."),
+        el("div", { className: "side-h", textContent: seq ? "Combined video" : "Original video" }),
+        table([list.original]),
+        ...(list.original.link ? [say("This is a link: only the link is deleted, not the video it points to.")] : []),
+        ...(seq ? [say("The clips it is made from are not deleted.")] : []),
+        ...(list.usedBy.length ? [el("div", { className: "card warn" }, el("h4", { textContent: `Used by ${list.usedBy.map(shownName).join(", ")}` }), el("div", { className: "s", textContent: "Take it out of there first to delete the original." }))] : []),
+        ...list.kept.map(k => say(`${k.name} stays: ${k.why}.`)),
+        ...list.notes.map(say),
+        say("Deleted files can't be brought back."),
+    );
+    $("e-err").textContent = "";
+    $("e-work").textContent = (seq ? "Only the exports" : "Only the edit and exports") + total(list.work);
+    $("e-work").disabled = !list.work.length;
+    $("e-all").textContent = (seq ? "Everything except the clips" : "Everything, including the original") + total([...list.work, list.original]);
+    $("e-all").disabled = !!list.usedBy.length;
+    const go = what => async () => {
+        $("e-work").disabled = $("e-all").disabled = true;
+        try {
+            await saveNow();
+            const done = await api(`/api/files?name=${encodeURIComponent(name)}&what=${what}`, { method: "DELETE" });
+            $("erase").close();
+            await onDeleted(done);
+            toast(`Deleted ${done.deleted.length} file${done.deleted.length === 1 ? "" : "s"}`);
+        } catch (e) {
+            $("e-err").textContent = e.message;
+            $("e-work").disabled = !list.work.length;
+            $("e-all").disabled = !!list.usedBy.length;
+        }
+    };
+    $("e-work").onclick = go("work");
+    $("e-all").onclick = go("all");
+    $("erase").dataset.name = name;
+    $("erase").showModal();
+}
+
+async function askRename(name) {
+    await saveNow();
+    const ext = isSeq(name) ? ".sequence.json" : name.slice(stem(name).length);
+    const old = name.slice(0, name.length - ext.length);
+    $("r-title").textContent = `Rename ${shownName(name)}`;
+    $("r-hint").textContent = isSeq(name) ? "Its exports are renamed with it." : "Its edit and exports are renamed with it, and combined videos that use it follow.";
+    $("r-ext").textContent = ext;
+    $("r-err").textContent = "";
+    $("r-name").value = old;
+    $("r-go").disabled = false;
+    $("r-form").onsubmit = async e => {
+        e.preventDefault();
+        let to = $("r-name").value.trim();
+        if (to.endsWith(ext)) to = to.slice(0, -ext.length);
+        if (to === old) return $("rename").close();
+        $("r-go").disabled = true;
+        try {
+            await saveNow();
+            const done = await api(`/api/rename?name=${encodeURIComponent(name)}&to=${encodeURIComponent(to + ext)}`, { method: "PUT" });
+            $("rename").close();
+            await onRenamed(done);
+            toast(done.kept.length ? `Renamed. These stay, another file uses the same name: ${done.kept.join(", ")}` : `Renamed to ${shownName(to + ext)}`);
+        } catch (err) { $("r-err").textContent = err.message; }
+        $("r-go").disabled = false;
+    };
+    $("rename").dataset.name = name;
+    $("rename").showModal();
+    $("r-name").select();
+}
+$("e-cancel").onclick = () => $("erase").close();
+$("r-cancel").onclick = () => $("rename").close();
+// Keys pressed in a dialog are not for the editor behind it.
+for (const id of ["erase", "rename"]) $(id).addEventListener("keydown", e => e.stopPropagation());
+
+// The page that asked gets each of these twice, as the answer and as the news every open page gets.
+const handled = new Set();
+function isNews(event, name) {
+    if (handled.has(event.id)) return false;
+    handled.add(event.id);
+    for (const id of ["erase", "rename"]) if ($(id).open && $(id).dataset.name === name) $(id).close();
+    return true;
+}
+
+async function onDeleted(event) {
+    if (!isNews(event, event.name)) return;
+    // The exports of an open combined video: the news about the files themselves handles that.
+    if (event.name !== S.current || (event.what === "work" && S.seqData)) return loadVideos();
+    if (event.what === "all") return leave(event.name);
+    clearPage();
+    await loadVideos();
+    await open(event.name).catch(e => setStatus(e.message, true));
+}
+
+/** Nothing open, as on the first visit. */
+function clearPage() {
+    clearTimeout(S.saveTimer);
+    if (S.proj) setMode("live");
+    Object.assign(S, { mode: "live", current: null, proj: null, edit: null, derived: null, seq: null, seqData: null, savedText: null, saveTimer: null, shiftDrag: null, wave: null, undo: [], redo: [], now: null, pendingSeek: null, pendingPlay: false });
+    for (const v of [video, outVideo, sound]) { v.pause(); v.removeAttribute("src"); v.load(); }
+    $("frame").hidden = true; $("empty").hidden = false;
+    $("time").textContent = ""; $("log").textContent = "";
+    history.replaceState(null, "", location.pathname);
+    setStatus("");
+    renderSide(); renderBoard(); drawTimeline();
+}
+
+/** The open video is gone: go to the one after it in the list, or to the empty page. */
+async function leave(gone) {
+    clearPage();
+    await loadVideos();
+    const next = isSeq(gone) ? S.videos[0] : S.videos.find(v => v.name > gone) ?? S.videos.at(-1);
+    if (next && !S.current) await open(next.name).catch(e => setStatus(e.message, true));
+}
+
+async function onRenamed(event) {
+    if (!isNews(event, event.from)) return;
+    const { from, to, names } = event;
+    // Undo steps and unsaved changes hold the old names too.
+    const fix = text => JSON.stringify(JSON.parse(text, (k, v) => ["input", "transcript", "path"].includes(k) && typeof v === "string" && Object.hasOwn(names, v) ? names[v] : v));
+    S.undo = S.undo.map(fix); S.redo = S.redo.map(fix);
+    if (S.seq) S.seq = JSON.parse(fix(JSON.stringify(S.seq)));
+    if (S.edit) S.edit = JSON.parse(fix(JSON.stringify(S.edit)));
+    const isOpen = S.current === from;
+    if (isOpen) S.current = to;
+    await saveNow();
+    await loadVideos();
+    if (S.seqData) {
+        if (isOpen) history.replaceState(null, "", `#seq=${encodeURIComponent(to)}`);
+        if (isOpen || S.seq?.items.some(i => i.input === to)) await openSequence(S.current, { keepPlace: true });
+        if (S.mode !== "live") setMode(S.mode);
+    } else if (isOpen && S.current === to) {
+        history.replaceState(null, "", `#${encodeURIComponent(to)}`);
+        S.pendingSeek = video.currentTime;
+        video.src = `/file/${encodeURIComponent(to)}`;
+        await open(to);
+    }
+}
 
 // ---------- upload ----------
 
@@ -1335,7 +2085,7 @@ outVideo.addEventListener("loadedmetadata", layout);
 addEventListener("resize", () => { layout(); drawTimeline(); });
 
 addEventListener("keydown", e => {
-    if (e.target.closest?.("input, textarea, select") || !S.proj) return;
+    if (e.target.closest?.("input, textarea, select, dialog") || !S.proj) return;
     const k = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && k === "z") { e.preventDefault(); e.shiftKey ? redoEdit() : undo(); return; }
     if ((e.ctrlKey || e.metaKey) && k === "y") { e.preventDefault(); redoEdit(); return; }
@@ -1344,6 +2094,7 @@ addEventListener("keydown", e => {
     if (k === " ") { e.preventDefault(); togglePlay(); }
     else if (k === "i") mark("in");
     else if (k === "o") mark("out");
+    else if (k === "s") splitHere();
     else if (k === "x" && S.marks.in != null && S.marks.out != null && S.marks.out > S.marks.in) { cutRange(S.marks.in, S.marks.out); S.marks = { in: null, out: null }; }
     else if (k === "z" && S.edit) { S.tab = "zooms"; addZoom(); }
     else if (k === "arrowleft") seek(cur - (e.shiftKey ? 5 : 1));

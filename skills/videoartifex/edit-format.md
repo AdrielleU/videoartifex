@@ -32,6 +32,8 @@ the output timeline for you.
 | `keep` | no | Source ranges to keep, ascending and non-overlapping. Everything else is cut. Omit to keep the whole video. |
 | `zooms` | no | Zoom-ins, see below. |
 | `captions` | no | Burned-in captions, see below. `false` or omitted = none. |
+| `audio` | no | Volume, even loudness, and moving the sound against the picture, see below. |
+| `focus` | no | What stays in view when the output is filled, see `fit` below. |
 | `output` | no | Output settings, see below. |
 
 ### `keep`
@@ -72,14 +74,46 @@ zoom that fall entirely in cut sections are dropped.
 Captions break at sentence ends and at pauses longer than 0.6 s. Words whose
 middle falls in a cut section are dropped.
 
+### `audio`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `offset` | `0` | Seconds the sound is moved, `-3` to `3`. Positive plays it later, negative earlier. For recordings where voice and lips don't match. |
+| `volume` | `1` | `0` to `4`. `0.5` is half as loud, `2` twice, `0` silent. Above `1`, peaks are held back so that they don't distort. |
+| `normalize` | `false` | `true` evens out the loudness: quiet stretches are raised and the whole ends up near -14 LUFS, the usual loudness of online video. For quiet or uneven voices. `volume` is applied after it. |
+
+The sound is moved before anything is cut. Cuts and zooms stay with the
+picture; captions move with the sound. `videoartifex plan` keeps `audio`,
+`output` and `focus` of an existing edit and cuts the pauses where they are heard.
+
+`normalize` measures the sound that is left after the cuts. It leaves pauses
+quiet as long as their noise is well below the voice (about 16 dB), and doesn't
+raise a recording that holds nothing but room noise (under -50 LUFS). In a
+sequence, each video is measured on its own, all its clips together; set it on
+every item to match them.
+
 ### `output`
 
 | Field | Default | Meaning |
 |---|---|---|
 | `path` | `<input>.edited.mp4` | Relative to the edit file. |
-| `width`, `height` | source size | Output frame. The video is fit inside and the rest is black, e.g. `1080`×`1920` for vertical. Zoom and captions apply to the fitted video. |
+| `width`, `height` | source size | Output frame, e.g. `1080`×`1920` for vertical. |
+| `fit` | `"fit"` | For an output of another shape than the video. `"fit"` shows the whole picture with black bars; `"fill"` covers the frame and crops what sticks out. |
 | `fps` | source, rounded | One of 24, 25, 30, 50, 60. |
 | `crf` | `20` | x264 quality. Lower is better and bigger; 18–24 is sensible. |
+
+With `"fit": "fill"`, `focus` on the edit itself (not inside `output`) is the
+point of the picture to keep in view, as fractions like a zoom's `x` and `y`.
+Without it the middle stays. At the edges it is clamped, so no black shows:
+
+```json
+{ "output": { "width": 1080, "height": 1920, "fit": "fill" }, "focus": { "x": 0.7, "y": 0.5 } }
+```
+
+Zoom points stay fractions of the whole picture, also when it is cropped: the
+view travels from the focus to the zoom point and back, so a zoom can show
+something that is otherwise out of view. Captions are laid out for the output
+frame and are never cropped.
 
 `videoartifex render --preview` ignores `path`, renders at 540p and writes
 `<input>.preview.mp4`.
@@ -140,15 +174,23 @@ file.
 | `kind` | Always `"sequence"`. |
 | `items` | Clips in playing order. The same video can appear more than once with different `keep` ranges. |
 | `items[].input` | Source video, relative to the sequence file. |
-| `items[].keep`, `items[].zooms` | Same as in an edit file, in that clip's source seconds. Omit `keep` to use the whole clip. |
+| `items[].keep`, `items[].zooms`, `items[].audio`, `items[].focus` | Same as in an edit file, in that clip's source seconds. Omit `keep` to use the whole clip. |
 | `items[].title`, `items[].script`, `items[].match` | Labels from the planner: script section, the lines this item covers, and how closely the take matched (0..1). Informational. |
 | `captions` | Caption style (edit-file `captions` without `transcript`) for every item, or `false`. Each item uses `<input>.transcript.json` if it exists. |
-| `output` | As in an edit file, for the whole video. Defaults to the first clip's size. |
+| `output` | As in an edit file, for the whole video. Defaults to the first clip's size. With `"fit": "fill"` every clip fills the frame, each around its own `focus`. |
 | `script` | The script the plan came from. Informational. |
 | `unmatched` | Script lines no clip covered. Informational; the renderer ignores it. |
 
 Output goes to `<name>.edited.mp4` (`<name>.preview.mp4` with `--preview`)
 next to the sequence file.
+
+To split a clip, write it as two items: the first keeps everything up to the
+split, the second everything from there. Put a zoom that runs across the split
+in both, with its full `start` and `end`: it stays one zoom while the two follow
+each other. To insert a video, put its item between them.
+
+Clips may differ in size, frame rate and sound. Each is fit inside the output
+frame, and a clip without sound is silent.
 
 ### How the planner reads a script
 

@@ -1,4 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
+import { renameSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { onExit } from "./cleanup.ts";
 
 export const FFMPEG = process.env.VIDEOARTIFEX_FFMPEG ?? "ffmpeg";
 export const FFPROBE = process.env.VIDEOARTIFEX_FFPROBE ?? "ffprobe";
@@ -47,10 +50,13 @@ export function probe(file: string): MediaInfo {
     if (r.status !== 0) throw new FfmpegError(`ffprobe failed on ${file}: ${r.stderr.trim()}`);
     const data = JSON.parse(r.stdout) as {
         format?: { duration?: string; tags?: { creation_time?: string } };
-        streams?: { codec_type?: string; width?: number; height?: number; avg_frame_rate?: string; r_frame_rate?: string; duration?: string }[];
+        streams?: { codec_type?: string; width?: number; height?: number; avg_frame_rate?: string; r_frame_rate?: string; duration?: string; side_data_list?: { rotation?: number }[] }[];
     };
     const video = data.streams?.find(s => s.codec_type === "video");
     if (!video?.width || !video.height) throw new FfmpegError(`${file} has no video stream`);
+    // Phones store upright videos lying down with a "turn this" tag. ffmpeg and browsers turn them
+    // before anything else sees the picture, so the size that counts is the turned one.
+    const turned = Math.abs(video.side_data_list?.find(d => d.rotation !== undefined)?.rotation ?? 0) % 180 === 90;
     const rate = (s?: string) => {
         const [a, b] = (s ?? "").split("/").map(Number);
         return a && b ? a / b : 0;
@@ -60,13 +66,16 @@ export function probe(file: string): MediaInfo {
     if (!(duration > 0)) throw new FfmpegError(`Couldn't read the duration of ${file}`);
     return {
         duration,
-        width: video.width,
-        height: video.height,
+        width: turned ? video.height : video.width,
+        height: turned ? video.width : video.height,
         fps,
         hasAudio: !!data.streams?.some(s => s.codec_type === "audio"),
         ...(data.format?.tags?.creation_time ? { created: data.format.tags.creation_time } : {}),
     };
 }
+
+/** Reads sound from the start of the file: where the sound starts later than the picture, silence comes first. */
+export const FROM_START = ["-af", "aresample=async=1:first_pts=0"];
 
 export interface RunOptions {
     /** Output duration in seconds, to report progress. */
@@ -81,6 +90,7 @@ export function run(args: string[], opts: RunOptions = {}): Promise<string> {
     return new Promise((resolve, reject) => {
         const full = ["-hide_banner", "-nostdin", ...(opts.onProgress ? ["-progress", "pipe:1", "-nostats"] : []), ...args];
         const p = spawn(FFMPEG, full, { stdio: ["ignore", "pipe", "pipe"], cwd: opts.cwd });
+        const ended = onExit(() => p.kill("SIGKILL"));
         let stderr = "";
         p.stderr.on("data", d => {
             stderr += d;
@@ -95,21 +105,44 @@ export function run(args: string[], opts: RunOptions = {}): Promise<string> {
         });
         p.on("error", e => reject(new FfmpegError(`couldn't start ffmpeg: ${e.message}`)));
         p.on("close", code => {
+            ended();
             if (code === 0) resolve(stderr);
             else reject(new FfmpegError(`ffmpeg exited with ${code}:\n${stderr.trim().split("\n").slice(-15).join("\n")}`));
         });
     });
 }
 
+/**
+ * Runs ffmpeg writing to `output`, which only appears once it is complete: a
+ * failed or broken-off render never damages an earlier one of the same name.
+ */
+export async function runToFile(args: string[], output: string, opts: RunOptions = {}): Promise<void> {
+    const partial = join(dirname(output), `.partial-${basename(output)}`);
+    const clear = () => rmSync(partial, { force: true });
+    const done = onExit(clear);
+    try {
+        await run([...args, partial], opts);
+        renameSync(partial, output);
+    } finally {
+        done();
+        clear();
+    }
+}
+
 /** Runs ffmpeg and streams raw stdout chunks to `onData`. */
 export function runRaw(args: string[], onData: (chunk: Buffer) => void): Promise<void> {
     return new Promise((resolve, reject) => {
         const p = spawn(FFMPEG, ["-hide_banner", "-nostdin", "-v", "error", ...args], { stdio: ["ignore", "pipe", "pipe"] });
+        const ended = onExit(() => p.kill("SIGKILL"));
         let stderr = "";
         p.stderr.on("data", d => (stderr += d));
         p.stdout.on("data", onData);
         p.on("error", e => reject(new FfmpegError(`couldn't start ffmpeg: ${e.message}`)));
-        p.on("close", code => (code === 0 ? resolve() : reject(new FfmpegError(`ffmpeg exited with ${code}: ${stderr.trim()}`))));
+        p.on("close", code => {
+            ended();
+            if (code === 0) resolve();
+            else reject(new FfmpegError(`ffmpeg exited with ${code}: ${stderr.trim()}`));
+        });
     });
 }
 
