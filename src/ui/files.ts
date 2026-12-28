@@ -1,7 +1,8 @@
 import { chmodSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { sequenceStem } from "../sequence.ts";
-import { HttpError, isOutput, isSequenceFile, VIDEO } from "./server.ts";
+import { isVideoName } from "../formats.ts";
+import { HttpError, isOutput, isSequenceFile } from "./server.ts";
 
 /**
  * Deleting and renaming in the web UI. These touch people's originals, so a
@@ -45,7 +46,7 @@ export type Busy = ReadonlySet<string>;
 const isPartial = (name: string) => name.startsWith(".partial-");
 const isJson = (v: unknown): v is Json => typeof v === "object" && v !== null;
 const stemOf = (name: string) => (isSequenceFile(name) ? sequenceStem(name) : basename(name, extname(name)));
-const isProject = (name: string) => !name.startsWith(".") && (isSequenceFile(name) || (VIDEO.has(extname(name).toLowerCase()) && !isOutput(name)));
+const isProject = (name: string) => !name.startsWith(".") && (isSequenceFile(name) || (isVideoName(name) && !isOutput(name)));
 
 /** Every file the program may write for a video or a combined video, whether it exists or not. */
 export function workNames(name: string): string[] {

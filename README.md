@@ -104,8 +104,11 @@ edit applied live, so you see and hear the result without rendering.
 - **Picture:** add a zoom at the playhead (`Z`) and click the video to aim it.
   In the Output tab pick vertical, square or another size, with black bars or
   filled; drag the picture to choose what stays in view.
-- **Export:** a fast preview, or the final video as MP4. A failed or closed
-  export leaves the earlier one alone.
+- **Export:** a fast preview, or the final video as MP4. A video you didn't edit
+  comes out whole, as it is. A failed or closed export leaves the earlier one alone.
+- **Convert to MP4:** open a MOV, MKV, AVI, WMV, MPEG, camcorder or phone video
+  and click it. Where the picture is H.264 already it is copied: fast, no loss.
+  Use it too when the browser can't show a video, then edit the MP4.
 - **Rename and delete:** in the list on the left. Delete shows every file first
   and asks whether the original should go too.
 
@@ -133,6 +136,14 @@ and the `compose.yaml` in this repo. Your videos go in `./data`:
 mkdir -p data && docker compose up -d   # then open http://localhost:17211
 ```
 
+Claude Code and the commands work next to it. Edit files changed in `./data`
+show up in the page at once, and every command runs in the container too:
+
+```bash
+docker exec videoartifex node /app/dist/cli.js convert clip.mov
+docker exec videoartifex node /app/dist/cli.js render clip.edit.json
+```
+
 ## Commands
 
 | Command | What it does |
@@ -141,6 +152,7 @@ mkdir -p data && docker compose up -d   # then open http://localhost:17211
 | `videoartifex analyze <video>` | Find silences and on-screen activity, transcribe. Writes `<name>.analysis.json`. |
 | `videoartifex plan <video>` | Write `<name>.edit.json` from the analysis. |
 | `videoartifex render <edit.json or sequence.json>` | Render. `--preview` for a fast 540p draft. |
+| `videoartifex convert <video>` | Any video (MOV, MKV, AVI, WMV...) to `<name>-converted.mp4`, whole and unchanged. |
 | `videoartifex beats <video> [--from 9.5 --to 12.8]` | Tempo and beat times (`<name>.beats.json`). With a range, snaps it to the nearest beats. |
 | `videoartifex trim <video> --from 9.5 --to 12.8 --beats` | Keep only that range, snapped to beats with `--beats`. `-o clip.mp4` renders it as a new clip. |
 | `videoartifex frames <video> --at 3,7.5 --grid` | PNG snapshots with a 10x10 grid for picking zoom points. |

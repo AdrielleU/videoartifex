@@ -59,6 +59,10 @@ a.dl:hover { color: var(--accent); background: var(--line); }
 #cap .hl { }
 #focus { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 2px solid var(--zoom); border-radius: 50%; pointer-events: none; box-shadow: 0 0 0 2px #0008; }
 #cutflag { position: absolute; top: 10px; left: 10px; background: var(--cut); color: #fff; padding: 2px 8px; border-radius: 4px; font-weight: 600; font-size: 12px; }
+#note { position: absolute; left: 0; right: 0; bottom: 20px; margin: 0 auto; width: fit-content; max-width: 94%; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; align-items: center; overflow-wrap: anywhere; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px #0008; }
+#note[hidden] { display: none; }
+#note button, #note a { white-space: nowrap; }
+#note a.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 #empty { color: var(--dim); text-align: center; max-width: 420px; }
 #empty h2 { color: var(--text); font-size: 16px; }
 
@@ -195,6 +199,7 @@ dialog select { min-width: 0; max-width: 100%; }
                 <div id="cap" hidden></div>
                 <div id="cutflag" hidden>CUT</div>
             </div>
+            <div id="note" role="status" hidden></div>
         </div>
         <div id="transport">
             <button id="play" title="Play / pause (Space)">▶</button>
@@ -217,7 +222,8 @@ dialog select { min-width: 0; max-width: 100%; }
             <button id="a-analyze" title="Find silences and on-screen activity, transcribe">Analyze</button>
             <button id="a-plan" title="Write a fresh edit from the analysis">Auto plan</button>
             <button id="a-preview" title="Fast 540p render">Render preview</button>
-            <button id="a-render" class="primary" title="Full-quality render">Render final</button>
+            <button id="a-render" class="primary" title="The whole video with your edit, as an MP4 in full quality">Render final</button>
+            <button id="a-convert" title="Make an MP4 of the original, without your edit. It plays everywhere and can be edited here." hidden>Convert to MP4</button>
         </div>
         <div id="tabs">
             <button data-tab="plan" hidden>Plan</button>
@@ -237,7 +243,7 @@ dialog select { min-width: 0; max-width: 100%; }
 </main>
 <div id="toast" hidden></div>
 <div id="dropzone" hidden>Drop videos or scripts to upload</div>
-<input type="file" id="upload" multiple accept="video/*,.mkv,.md,.txt" hidden>
+<input type="file" id="upload" multiple accept="video/*,.mkv,.avi,.divx,.wmv,.asf,.flv,.f4v,.mpg,.mpeg,.vob,.ts,.mts,.m2ts,.3gp,.3g2,.ogv,.mxf,.dv,.md,.txt" hidden>
 <dialog id="merge">
     <h3>Combine videos</h3>
     <p class="hint">Tick the videos in the order you want them. They are joined whole, one after the other, and a video you already edited keeps its edit. The videos themselves are not changed.</p>
@@ -796,7 +802,10 @@ function selectItem(i, { play = false, keepTime = false } = {}) {
     renderSide(); renderBoard(); drawTimeline();
 }
 
+video.addEventListener("error", () => { if (video.error && video.getAttribute("src")) cantShow(); });
 video.addEventListener("loadedmetadata", () => {
+    // Sound without a picture: the browser knows the file, but not the kind of video in it.
+    if (!video.videoWidth) cantShow();
     if (S.pendingSeek != null) { video.currentTime = S.pendingSeek; S.pendingSeek = null; }
     if (S.pendingPlay) { S.pendingPlay = false; video.play(); }
 });
@@ -1645,6 +1654,37 @@ function jsonPane() {
 
 // ---------- jobs ----------
 
+/** A message over the picture, with what can be done about it. Without a text it goes away. */
+function note(text, ...actions) {
+    $("note").hidden = !text;
+    $("note").replaceChildren(...(text ? [el("span", { textContent: text }), ...actions, el("button", { textContent: "×", title: "Close", onclick: () => note() })] : []));
+}
+
+/** The browser has no picture for the open file. ffmpeg can still read it, so an MP4 of it can be made. */
+function cantShow() {
+    if (!S.current) return;
+    S.unseen = S.current;
+    if (S.seq) return note("Your browser can't show this kind of video. The render will still have it.");
+    // Already what a conversion makes: another one won't help.
+    if (/\.mp4$/i.test(S.current) && S.proj?.media.plainH264) return $("note").hidden && note("This browser can't play MP4 (H.264). Try another one. The file itself is fine to download.");
+    note("Your browser can't show this kind of video. Convert it to watch and edit it here.",
+        el("button", { className: "primary", textContent: "Convert to MP4", onclick: () => runJob("convert") }));
+    showConvert();
+}
+
+/** Offered for everything that isn't an MP4 yet, and for an MP4 the browser can't show. */
+const showConvert = () => { $("a-convert").hidden = !S.current || !!S.seqData || (/\.mp4$/i.test(S.current) && S.unseen !== S.current); };
+
+/** What this page asked for is done: offer the file. */
+async function finished(job) {
+    const name = job.made ?? `${job.video.replace(/\.sequence\.json$|\.[^.]+$/, "")}.edited.mp4`;
+    if (job.made) {
+        await loadVideos();
+        if (S.current === job.video && !await tryOpen(job.made)) return;
+    }
+    note(job.made ? `Converted to ${name}` : "Your MP4 is ready", fileLink(name, { className: "button primary", textContent: "Download MP4" }));
+}
+
 async function runJob(action) {
     if (!S.current) return;
     if (action === "plan" && S.seq) { S.tab = "plan"; renderSide(); return; }
@@ -1652,8 +1692,10 @@ async function runJob(action) {
     if (S.saveTimer) { clearTimeout(S.saveTimer); await save(); }
     try {
         $("log").textContent = "";
+        if (action === "render" || action === "convert") note();
+        S.awaiting = `${action} ${S.current}`;
         await api(`/api/run?v=${encodeURIComponent(S.current)}&action=${action}`, { method: "POST", body: "{}" });
-    } catch (e) { toast(e.message); }
+    } catch (e) { S.awaiting = null; toast(e.message); }
 }
 
 function showJob(job) {
@@ -1666,8 +1708,13 @@ function showJob(job) {
         $("jobbar").hidden = job.done;
         if (job.video === S.current) { $("log").textContent = job.log.join("\n"); $("log").scrollTop = 1e9; }
     }
-    for (const id of ["a-analyze", "a-plan", "a-preview", "a-render"]) $(id).disabled = busy || !S.current;
+    for (const id of ["a-analyze", "a-plan", "a-preview", "a-render", "a-convert"]) $(id).disabled = busy || !S.current;
+    showConvert();
     if (job?.done && job.error && job.video === S.current) setStatus(job.error, true);
+    if (job?.done && S.awaiting === `${job.action} ${job.video}`) {
+        S.awaiting = null;
+        if (!job.error && (job.action === "render" || job.action === "convert")) finished(job);
+    }
     if (job?.done && !job.error && job.action === "assemble" && S.pendingOpen === job.video) {
         S.pendingOpen = null;
         loadVideos().then(() => openSequence(job.video));
@@ -1745,6 +1792,7 @@ async function open(name, { keepPlace = false } = {}) {
     S.current = name;
     S.proj = proj;
     if (switching) {
+        note(); S.unseen = null;
         S.undo = []; S.redo = []; S.selZoom = -1; S.marks = { in: null, out: null }; S.wordSel = null;
         history.replaceState(null, "", `#${encodeURIComponent(name)}`);
         video.src = `/file/${encodeURIComponent(name)}`;
@@ -1788,6 +1836,7 @@ async function openSequence(name, { keepPlace = false } = {}) {
     S.seq = data.seq;
     data.seq.items.forEach((it, i) => clipInfo.set(it.input, data.items[i]));
     if (switching) {
+        note(); S.unseen = null;
         S.undo = []; S.redo = []; S.item = 0; S.tab = "plan";
         history.replaceState(null, "", `#seq=${encodeURIComponent(name)}`);
         setMode("live");
@@ -2147,7 +2196,8 @@ async function onDeleted(event) {
 function clearPage() {
     clearTimeout(S.saveTimer);
     if (S.proj) setMode("live");
-    Object.assign(S, { mode: "live", current: null, proj: null, edit: null, derived: null, seq: null, seqData: null, savedText: null, saveTimer: null, shiftDrag: null, wave: null, undo: [], redo: [], now: null, pendingSeek: null, pendingPlay: false });
+    note();
+    Object.assign(S, { unseen: null, mode: "live", current: null, proj: null, edit: null, derived: null, seq: null, seqData: null, savedText: null, saveTimer: null, shiftDrag: null, wave: null, undo: [], redo: [], now: null, pendingSeek: null, pendingPlay: false });
     for (const v of [video, outVideo, ...soundPlayers]) { v.pause(); v.removeAttribute("src"); v.load(); }
     $("frame").hidden = true; $("empty").hidden = false;
     $("time").textContent = ""; $("log").textContent = "";
@@ -2246,6 +2296,7 @@ $("a-analyze").onclick = () => runJob("analyze");
 $("a-plan").onclick = () => runJob("plan");
 $("a-preview").onclick = () => runJob("preview");
 $("a-render").onclick = () => runJob("render");
+$("a-convert").onclick = () => runJob("convert");
 video.addEventListener("loadedmetadata", layout);
 outVideo.addEventListener("loadedmetadata", layout);
 addEventListener("resize", () => { layout(); drawTimeline(); });

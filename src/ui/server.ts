@@ -7,10 +7,11 @@ import { fileURLToPath } from "node:url";
 import { analyze, sidecar } from "../analyze/index.ts";
 import { saveText } from "../cleanup.ts";
 import { assemble } from "../assemble.ts";
+import { isVideoFile, isVideoName, VIDEO } from "../formats.ts";
 import { FROM_START, probe, runRaw } from "../ffmpeg.ts";
 import { combine, renderSequence, sequenceStem } from "../sequence.ts";
 import { plan, type Analysis, type PlanOptions } from "../plan.ts";
-import { keptSettings, render } from "../render.ts";
+import { keptSettings, plainEdit, render } from "../render.ts";
 import { validateSequence, validateSpec, type SequenceSpec } from "../spec.ts";
 import { loadTranscript } from "../analyze/transcribe.ts";
 import { describeError, namesInside } from "./errors.ts";
@@ -26,7 +27,6 @@ export interface UiOptions {
     log?: (msg: string) => void;
 }
 
-export const VIDEO = new Set([".mp4", ".mov", ".mkv", ".webm", ".m4v"]);
 const TYPES: Record<string, string> = {
     ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
     ".mkv": "video/x-matroska", ".png": "image/png", ".json": "application/json",
@@ -43,7 +43,7 @@ export const isOutput = (name: string) => /\.(edited|preview)\.mp4$/.test(name);
 export const isSequenceFile = (name: string) => name.endsWith(".sequence.json");
 const SCRIPT = new Set([".md", ".txt"]);
 const stem = (name: string) => basename(name, extname(name));
-const ACTIONS = new Set(["analyze", "plan", "auto", "preview", "render", "assemble"]);
+const ACTIONS = new Set(["analyze", "plan", "auto", "preview", "render", "convert", "assemble"]);
 
 interface Job {
     video: string;
@@ -51,6 +51,8 @@ interface Job {
     progress: number;
     log: string[];
     error?: string;
+    /** The new video a conversion made. */
+    made?: string;
     done: boolean;
 }
 
@@ -119,7 +121,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
 
     function listVideos() {
         return readdirSync(dir)
-            .filter(n => VIDEO.has(extname(n).toLowerCase()) && !isOutput(n) && !n.startsWith("."))
+            .filter(n => !n.startsWith(".") && !isOutput(n) && isVideoFile(join(dir, n)))
             .sort()
             .map(name => {
                 const s = stem(name);
@@ -220,7 +222,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
         if (!Array.isArray(videos) || !videos.length || !videos.every(v => typeof v === "string")) throw new HttpError(400, "pick at least one video");
         for (const v of videos) {
             file(v);
-            if (!VIDEO.has(extname(v).toLowerCase())) throw new HttpError(400, `${v} is not a video`);
+            if (!isVideoName(v)) throw new HttpError(400, `${v} is not a video`);
         }
         const wanted = (typeof body.name === "string" ? body.name : "").replace(/\.sequence\.json$/, "").replace(/[\x00-\x1f/\\]/g, "").trim();
         if (wanted.startsWith(".")) throw new HttpError(400, "a name can't start with a dot");
@@ -390,7 +392,9 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
             say(`planned: ${spec.keep?.length ?? 1} kept ranges, ${spec.zooms?.length ?? 0} zooms, captions ${spec.captions ? "on" : "off"}`);
         };
         const doRender = async (preview: boolean) => {
-            const r = await render(sidecar(video, "edit.json"), { preview, onProgress });
+            // Without an edit the whole video comes out as it is, as an MP4: nobody asked for cuts or captions.
+            const edit = sidecar(video, "edit.json");
+            const r = await render(existsSync(edit) ? edit : plainEdit(video), { preview, onProgress });
             say(`rendered ${basename(r.output)}: ${r.sourceDuration.toFixed(1)} s -> ${r.duration.toFixed(1)} s in ${r.seconds.toFixed(1)} s`);
         };
 
@@ -430,13 +434,15 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
                     break;
                 case "preview":
                 case "render":
-                    // A fresh upload has no edit yet: plan one (analyzing if needed) so render just works.
-                    if (!existsSync(sidecar(video, "edit.json"))) {
-                        const a = readJson(sidecar(video, "analysis.json")) as Analysis | undefined;
-                        writePlan(a ?? (await analyze(video, { quiet: true, log: say })).analysis);
-                    }
                     await doRender(action === "preview");
                     break;
+                case "convert": {
+                    const made = freeName(`${stem(video)}-converted.mp4`);
+                    const r = await render(plainEdit(video), { output: join(dir, made), onProgress });
+                    j.made = made;
+                    say(`converted to ${made} in ${r.seconds.toFixed(1)} s`);
+                    break;
+                }
                 default:
                     throw new Error(`unknown action ${action}`);
             }
@@ -457,6 +463,15 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
             });
     }
 
+    /** The name, with a number if it is taken. Two videos also can't differ in the ending only: they would share one edit and one export. */
+    function freeName(name: string) {
+        const stems = new Set(isVideoName(name) ? readdirSync(dir).filter(n => isVideoName(n) && !isOutput(n)).map(stem) : []);
+        const taken = (n: string) => existsSync(join(dir, n)) || stems.has(stem(n));
+        let free = name;
+        for (let i = 2; taken(free); i++) free = `${stem(name)}-${i}${extname(name)}`;
+        return free;
+    }
+
     /**
      * Streams an uploaded video or script into the folder. It lands as a hidden
      * file first, so the watcher and the list only see it once it's complete.
@@ -465,15 +480,14 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
     async function upload(req: IncomingMessage, raw: string | null) {
         const name = basename(raw ?? "").replace(/[\x00-\x1f/\\]/g, "").trim();
         const ext = extname(name).toLowerCase();
-        if (!name || name.startsWith(".") || !(VIDEO.has(ext) || SCRIPT.has(ext))) throw new HttpError(400, `can't upload ${raw}: videos (${[...VIDEO].join(" ")}) and scripts (.md .txt) only`);
+        if (!name || name.startsWith(".") || !(isVideoName(name) || SCRIPT.has(ext))) throw new HttpError(400, `can't upload ${raw}: videos (${[...VIDEO].join(" ")}) and scripts (.md .txt) only`);
         if (isOutput(name)) throw new HttpError(400, "names ending in .edited.mp4 or .preview.mp4 are reserved for renders");
-        let final = name;
-        for (let i = 2; existsSync(join(dir, final)); i++) final = `${stem(name)}-${i}${extname(name)}`;
+        let final = freeName(name);
         const tmp = join(dir, `.upload-${process.pid}-${Date.now()}-${final}`);
         try {
             await pipeline(req, createWriteStream(tmp));
             // The name may have been taken while the file came in, by a rename for example.
-            for (let i = 2; existsSync(join(dir, final)); i++) final = `${stem(name)}-${i}${extname(name)}`;
+            final = freeName(name);
             renameSync(tmp, join(dir, final));
         } catch (e) {
             rmSync(tmp, { force: true });

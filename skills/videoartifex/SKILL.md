@@ -109,6 +109,11 @@ be rendered: the editor reads `<other>.edit.json` as that video's edit.
 - `videoartifex auto "<video>"` does steps 1, 2 and 4 with no review. Use it only
   when the user wants a one-shot result.
 - Re-running `analyze` reuses an existing transcript unless `--force` is given.
+- Only another format wanted, no edit: `videoartifex convert "<video>"` makes
+  `<name>-converted.mp4` of any video (MOV, MKV, AVI, WMV...), whole and unchanged.
+- The editor runs in Docker: write the edit files in its `data` folder as usual, and
+  put `docker exec videoartifex node /app/dist/cli.js` in front of a command
+  (without `videoartifex`), with file names as seen in that folder.
 - Silence threshold: `--noise -40` for quiet recordings, `-30` for noisy ones.
   Shorter pauses: `plan --min-silence 0.4`. More breathing room: `--pad 0.25`.
 - The user may have `videoartifex ui` open (http://localhost:17211). It reloads

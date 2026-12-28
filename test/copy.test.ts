@@ -41,7 +41,8 @@ test("when only the sound changes, the picture is copied and the sound still lan
             assert.ok(Math.abs(beep - 6 - offset) < 0.05, `beep at ${beep} for offset ${offset}`);
         }
         const audio = { offset: 1 };
-        for (const edit of [{}, { audio: { volume: 1 } }, { audio, keep: [{ start: 0, end: 8 }] }, { audio, output: { crf: 23 } }, { audio, output: { width: 36, height: 64 } }, { audio, zooms: [{ start: 1, end: 3, x: 0.5, y: 0.5, scale: 2 }] }])
+        for (const edit of [{}, { audio: { volume: 1 } }]) assert.equal(picture(await exported("a.mp4", edit)), before, `nothing changed: ${JSON.stringify(edit)}`);
+        for (const edit of [{ audio, keep: [{ start: 0, end: 8 }] }, { audio, output: { crf: 23 } }, { audio, output: { width: 36, height: 64 } }, { audio, zooms: [{ start: 1, end: 3, x: 0.5, y: 0.5, scale: 2 }] }])
             assert.notEqual(picture(await exported("a.mp4", edit)), before, JSON.stringify(edit));
         assert.notEqual(picture(await exported("a.mp4", { audio }, true)), before, "a preview is small");
         assert.equal(probe(await exported("old.mp4", { audio })).plainH264, true, "another kind of picture becomes H.264");

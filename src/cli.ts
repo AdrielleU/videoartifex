@@ -7,9 +7,10 @@ import { analyze, sidecar } from "./analyze/index.ts";
 import { detectBeats, snapToBeat, validateBeats, type Beats } from "./analyze/beats.ts";
 import { saveText, tempDir } from "./cleanup.ts";
 import { checkFfmpeg, ffmpegMajor } from "./ffmpeg.ts";
+import { isVideoFile, isVideoName } from "./formats.ts";
 import { snapshot } from "./frames.ts";
 import { plan, type Analysis, type PlanOptions } from "./plan.ts";
-import { keptSettings, loadSpec, render, type RenderResult } from "./render.ts";
+import { keptSettings, loadSpec, plainEdit, render, type RenderResult } from "./render.ts";
 import { DEFAULT_PORT, startUi } from "./ui/server.ts";
 import { assemble } from "./assemble.ts";
 import { loadSequence, renderSequence } from "./sequence.ts";
@@ -23,6 +24,8 @@ Usage:
   videoartifex analyze <video>                silences, on-screen activity, transcript
   videoartifex plan <video>                   write <name>.edit.json from the analysis
   videoartifex render <edit.json> [--preview] render the edit to MP4
+  videoartifex convert <video>                any video (MOV, MKV, AVI, WMV...) to <name>-converted.mp4,
+                                            whole and unchanged (-o for another name)
   videoartifex assemble <videos|folder...> [--script script.md]
                                             plan one video stitched from many clips
                                             (writes <name>.sequence.json; render it)
@@ -171,13 +174,11 @@ function report(r: RenderResult) {
     log(`  ${r.sourceDuration.toFixed(1)} s -> ${r.duration.toFixed(1)} s (cut ${r.removed.toFixed(1)} s), ${r.zooms} zooms, ${r.captions} captions, took ${r.seconds.toFixed(1)} s`);
 }
 
-const VIDEO_EXT = new Set([".mp4", ".mov", ".mkv", ".webm", ".m4v"]);
-
 /** A folder expands to the source videos in it (not our own renders). */
 function videoFiles(path: string): string[] {
     if (!statSync(path).isDirectory()) return [path];
     return readdirSync(path)
-        .filter(n => VIDEO_EXT.has(extname(n).toLowerCase()) && !/\.(edited|preview)\.mp4$/.test(n) && !n.startsWith("."))
+        .filter(n => isVideoFile(join(path, n)) && !/\.(edited|preview)\.mp4$/.test(n) && !n.startsWith("."))
         .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
         .map(n => join(path, n));
 }
@@ -281,6 +282,16 @@ async function main() {
             report(r);
             break;
         }
+        case "convert": {
+            const video = resolve(need(arg, "video"));
+            const name = join(dirname(video), `${basename(video, extname(video))}-converted`);
+            let output = v.output ?? `${name}.mp4`;
+            if (!v.output) for (let i = 2; existsSync(output); i++) output = `${name}-${i}.mp4`;
+            const r = await render(plainEdit(video), { output, onProgress: progress() });
+            report(r);
+            if (v.json) process.stdout.write(JSON.stringify(r) + "\n");
+            break;
+        }
         case "beats": {
             const video = need(arg, "video");
             const b = await getBeats(video, v.force);
@@ -312,7 +323,7 @@ async function main() {
                 log(`snapped to beats: ${from}-${to} s`);
             }
             if (!(to > from)) throw new Error(`the range ${from}-${to} s is empty`);
-            if (v.output && VIDEO_EXT.has(extname(v.output).toLowerCase())) {
+            if (v.output && isVideoName(v.output)) {
                 // A new clip, not an edit: render from a throwaway edit file. Leaving one next to
                 // the clip as <clip>.edit.json would read as the clip's own edit.
                 const { dir: tmp, remove } = tempDir("videoartifex-trim-");

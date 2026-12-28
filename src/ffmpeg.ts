@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { renameSync, rmSync } from "node:fs";
+import { renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { onExit } from "./cleanup.ts";
 
@@ -16,6 +16,10 @@ export interface MediaInfo {
     hasAudio: boolean;
     /** The picture is H.264 as players expect it, so it can go into an MP4 without encoding it again. */
     plainH264?: boolean;
+    /** The sound is AAC in a file an MP4 can take it from as it is. */
+    plainAac?: boolean;
+    /** Every picture holds two moments in alternating lines, as on old camcorders, DVDs and TV. */
+    interlaced?: boolean;
     /** Recording time from the file's metadata, when present (ISO 8601). */
     created?: string;
 }
@@ -44,6 +48,21 @@ export function requireFilters(names: string[]) {
     }
 }
 
+const lengths = new Map<string, number>();
+
+/** The length of a file that doesn't say it, such as a recording made by a browser: the time of its last picture. */
+function lastFrame(file: string): number {
+    const { size, mtimeMs } = statSync(file);
+    const key = `${file} ${size} ${mtimeMs}`;
+    let length = lengths.get(key);
+    if (length === undefined) {
+        const r = spawnSync(FFMPEG, ["-hide_banner", "-nostdin", "-v", "error", "-progress", "pipe:1", "-i", file, "-map", "0:v:0", "-c", "copy", "-f", "null", "-"], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+        length = Number([...(r.stdout ?? "").matchAll(/out_time_us=(\d+)/g)].at(-1)?.[1] ?? 0) / 1e6;
+        lengths.set(key, length);
+    }
+    return length;
+}
+
 export function probe(file: string): MediaInfo {
     const r = spawnSync(FFPROBE, [
         "-v", "error", "-print_format", "json", "-show_format", "-show_streams", file,
@@ -51,8 +70,8 @@ export function probe(file: string): MediaInfo {
     if (r.error) throw new FfmpegError(`ffprobe not found (set VIDEOARTIFEX_FFPROBE): ${r.error.message}`);
     if (r.status !== 0) throw new FfmpegError(`ffprobe failed on ${file}: ${r.stderr.trim()}`);
     const data = JSON.parse(r.stdout) as {
-        format?: { duration?: string; tags?: { creation_time?: string } };
-        streams?: { codec_type?: string; codec_name?: string; pix_fmt?: string; width?: number; height?: number; avg_frame_rate?: string; r_frame_rate?: string; duration?: string; side_data_list?: { rotation?: number }[] }[];
+        format?: { format_name?: string; duration?: string; tags?: { creation_time?: string } };
+        streams?: { codec_type?: string; codec_name?: string; start_time?: string; pix_fmt?: string; width?: number; height?: number; avg_frame_rate?: string; r_frame_rate?: string; duration?: string; field_order?: string; sample_aspect_ratio?: string; side_data_list?: { rotation?: number }[] }[];
     };
     const video = data.streams?.find(s => s.codec_type === "video");
     if (!video?.width || !video.height) throw new FfmpegError(`${file} has no video stream`);
@@ -64,15 +83,25 @@ export function probe(file: string): MediaInfo {
         return a && b ? a / b : 0;
     };
     const fps = rate(video.avg_frame_rate) || rate(video.r_frame_rate) || 30;
-    const duration = Number(data.format?.duration ?? video.duration ?? 0);
+    const duration = Number(data.format?.duration ?? video.duration ?? 0) || lastFrame(file);
+    // DVDs and camcorders store pictures squeezed, with a note how wide a pixel is shown.
+    const [sw, sh] = (video.sample_aspect_ratio ?? "").split(":").map(Number);
+    const width = sw && sh ? Math.round(video.width * sw / sh) : video.width;
+    // Only from these can the pieces go into an MP4 as they are: the others may lack the times it needs.
+    const plain = /mp4|matroska/.test(data.format?.format_name ?? "");
+    // What starts later than the file would keep that as a mere note, which not every program reads.
+    const atStart = (s: { start_time?: string }) => Math.abs(Number(s.start_time) || 0) < 0.1;
+    const audio = data.streams?.find(s => s.codec_type === "audio");
     if (!(duration > 0)) throw new FfmpegError(`Couldn't read the duration of ${file}`);
     return {
         duration,
-        width: turned ? video.height : video.width,
-        height: turned ? video.width : video.height,
+        width: turned ? video.height : width,
+        height: turned ? width : video.height,
         fps,
-        hasAudio: !!data.streams?.some(s => s.codec_type === "audio"),
-        ...(video.codec_name === "h264" && /^yuvj?420p$/.test(video.pix_fmt ?? "") ? { plainH264: true } : {}),
+        hasAudio: !!audio,
+        ...(/^(tt|bb|tb|bt)$/.test(video.field_order ?? "") ? { interlaced: true } : {}),
+        ...(plain && audio?.codec_name === "aac" && atStart(audio) ? { plainAac: true } : {}),
+        ...(plain && atStart(video) && video.codec_name === "h264" && /^yuvj?420p$/.test(video.pix_fmt ?? "") ? { plainH264: true } : {}),
         ...(data.format?.tags?.creation_time ? { created: data.format.tags.creation_time } : {}),
     };
 }
