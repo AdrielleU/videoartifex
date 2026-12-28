@@ -301,9 +301,20 @@ const fmt = t => {
 const api = async (path, opts) => {
     const r = await fetch(path, opts);
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || r.statusText);
+    if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { fromServer: true });
     return data;
 };
+
+// Errors of this page also go to the editor's log, where they can still be read later. Each one once.
+const reported = new Set();
+function report(message) {
+    if (reported.has(message) || reported.size >= 20) return;
+    reported.add(message);
+    fetch("/api/error", { method: "POST", body: JSON.stringify({ message }) }).catch(() => { });
+}
+addEventListener("error", e => { if (e.error || e.message) report(e.error?.stack ? `${e.message}\n${e.error.stack}` : e.message); });
+// What the server answered is in its log already.
+addEventListener("unhandledrejection", e => e.reason?.fromServer || report(e.reason?.stack ? `${e.reason.message}\n${e.reason.stack}` : String(e.reason)));
 
 const S = {
     videos: [], current: null, uploading: false, proj: null, edit: null,
@@ -316,6 +327,7 @@ const S = {
     seq: null, seqData: null, item: 0, scripts: [], sequences: [], pendingOpen: null, pendingSeek: null, pendingPlay: false,
 };
 const video = $("src");
+video.addEventListener("error", () => { if (video.error && video.getAttribute("src")) report(`the browser can't play a video: code ${video.error.code} ${video.error.message}`); });
 const outVideo = $("out");
 const sound = $("sound");
 
@@ -1562,7 +1574,7 @@ async function loadVideos() {
     );
     list.append(...S.videos.map(v => el("div", {
         className: "item" + (v.name === S.current ? " sel" : ""),
-        onclick: () => open(v.name),
+        onclick: () => tryOpen(v.name),
     }, el("div", { className: "row" }, el("span", { textContent: v.name }), fileTools(v.name, dlIcon(v.name))), el("div", { className: "badges" },
         el("span", { className: "badge" + (v.analyzed ? " ok" : ""), textContent: "analyzed" }),
         el("span", { className: "badge" + (v.edit ? " ok" : ""), textContent: "edit" }),
@@ -1572,6 +1584,19 @@ async function loadVideos() {
     if (S.scripts.length) list.append(el("div", { className: "side-h", textContent: "Scripts" }), ...S.scripts.map(n => el("div", { className: "row hint" }, el("span", { textContent: n }), dlIcon(n))));
     if (!S.videos.length) list.append(el("p", { className: "hint", textContent: "No videos yet. Upload some, or drop them on the page." }));
     showJob(data.job);
+}
+
+/** Opens a video; false, with a message, if it can't be: a broken file must not take the page down. */
+async function tryOpen(name) {
+    try {
+        await open(name);
+        return true;
+    } catch (e) {
+        toast(`Can't open ${name}. The file may be damaged or not a video.`);
+        setStatus(e.message, true);
+        if (!e.fromServer) report(e.stack ?? String(e));
+        return false;
+    }
 }
 
 async function open(name, { keepPlace = false } = {}) {
@@ -2059,7 +2084,7 @@ async function uploadFiles(files) {
     S.uploading = false;
     await loadVideos();
     setStatus(failed ? `${failed} of ${files.length} uploads failed` : `Uploaded ${files.length} file${files.length > 1 ? "s" : ""}`, !!failed);
-    if (first && !S.current) await open(first);
+    if (first && !S.current) await tryOpen(first);
 }
 
 $("upload").onchange = () => { uploadFiles([...$("upload").files]); $("upload").value = ""; };
@@ -2107,13 +2132,13 @@ addEventListener("keydown", e => {
 
 await loadVideos();
 connect();
+requestAnimationFrame(tick);
 const fromHash = decodeURIComponent(location.hash.slice(1));
 if (fromHash.startsWith("seq=") && S.sequences.some(q => q.name === fromHash.slice(4))) await openSequence(fromHash.slice(4));
 else {
-    const first = S.videos.find(v => v.name === fromHash) ?? S.videos[0];
-    if (first) await open(first.name);
+    const wanted = S.videos.find(v => v.name === fromHash);
+    for (const v of wanted ? [wanted, ...S.videos.filter(v => v !== wanted)] : S.videos) if (await tryOpen(v.name)) break;
 }
-requestAnimationFrame(tick);
 </script>
 </body>
 </html>

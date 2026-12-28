@@ -200,6 +200,8 @@ function describeSequence(seq: SequenceSpec) {
 
 let closeUi: (() => void) | undefined;
 
+const version = () => (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+
 async function main() {
     // Exit on these explicitly, so src/cleanup.ts gets its turn. As PID 1 in a container Node also
     // ignores them by default: `docker stop` would wait for its timeout and then SIGKILL.
@@ -358,11 +360,15 @@ async function main() {
             if (!existsSync(dir)) throw new Error(`${dir} not found`);
             checkFfmpeg();
             const port = num(v.port, "port") ?? DEFAULT_PORT;
-            const { url, close } = await startUi({ dir, port, host: v.host, log }).catch((e: NodeJS.ErrnoException) => {
+            const { url, close, describe } = await startUi({ dir, port, host: v.host, log }).catch((e: NodeJS.ErrnoException) => {
                 throw e.code === "EADDRINUSE" ? new Error(`port ${port} is in use; pick another with --port`) : e;
             });
             closeUi = close;
-            log(`VideoArtifex UI for ${resolve(dir)}`);
+            process.once("uncaughtException", e => {
+                log(`crashed: ${describe(e)}`);
+                process.exit(1);
+            });
+            log(`VideoArtifex ${version()} UI for ${resolve(dir)}`);
             log(`open ${url}  (Ctrl+C to stop)`);
             break;
         }

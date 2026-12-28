@@ -113,6 +113,10 @@ The editor has no login. On its own it answers only to this computer. With
 `--host 0.0.0.0` everyone who can reach it can see, change and delete the
 videos, so put it behind something that decides who gets in.
 
+When something fails, the page shows why and the terminal (or `docker logs`)
+gets the reason on one line: a failed export or upload, a crash, an error in the
+page itself. The names of videos and folders are left out of those lines.
+
 The edit file stays the source of truth. Every change in the page is saved to
 `<name>.edit.json`, and changes made elsewhere (by Claude Code, the CLI or a
 text editor) show up in the page within a second. So you can keep the editor

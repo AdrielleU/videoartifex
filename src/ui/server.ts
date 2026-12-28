@@ -13,6 +13,7 @@ import { plan, type Analysis, type PlanOptions } from "../plan.ts";
 import { keptSettings, render } from "../render.ts";
 import { validateSequence, validateSpec, type SequenceSpec } from "../spec.ts";
 import { loadTranscript } from "../analyze/transcribe.ts";
+import { describeError, namesInside } from "./errors.ts";
 import { clipsOf, deleteFiles, listFiles, renameFiles, workNames } from "./files.ts";
 
 export const DEFAULT_PORT = 17211;
@@ -59,11 +60,27 @@ interface Job {
  * edits made elsewhere (by Claude Code, an editor, the CLI) show up in the
  * page as soon as the file changes.
  */
-export function startUi(opts: UiOptions): Promise<{ url: string; close: () => void }> {
+export function startUi(opts: UiOptions): Promise<{ url: string; close: () => void; describe: (e: unknown) => string }> {
     const dir = resolve(opts.dir);
     const log = opts.log ?? (() => { });
     const clients = new Set<ServerResponse>();
     let job: Job | null = null;
+    /** An error for the log: the reason, without the names of videos. */
+    const describe = (e: unknown, ...names: (string | null | undefined)[]) => {
+        let here: string[] = [];
+        try { here = readdirSync(dir); } catch { /* the folder is gone, which may be the error */ }
+        return describeError(e, dir, [...here, ...names, job?.video, ...jobClips].filter(n => typeof n === "string"));
+    };
+    /** Errors reported by pages this minute: one stuck in a loop must not fill the log. */
+    const reports = { minute: 0, count: 0 };
+    function reportFromPage(text: string) {
+        const minute = Math.floor(Date.now() / 60000);
+        if (reports.minute !== minute) Object.assign(reports, { minute, count: 0 });
+        if (++reports.count > 20) return;
+        let message: unknown;
+        try { message = (JSON.parse(text) as { message?: unknown }).message; } catch { /* not from our page */ }
+        if (typeof message === "string" && message.trim()) log(`page error: ${describe(message.slice(0, 4000))}`);
+    }
     /** The clips the job works on, next to `job.video` itself. */
     let jobClips: string[] = [];
     const busy = () => new Set(job && !job.done ? [job.video, ...workNames(job.video), ...jobClips] : []);
@@ -426,8 +443,9 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
         })()
             .then(() => log(`${action} done in ${((Date.now() - began) / 1000).toFixed(1)} s`))
             .catch((e: Error) => {
-                // The message can hold file names and ffmpeg's output, so it goes to the page only.
-                log(`${action} failed`);
+                // The page gets the message as it is, the log gets it without names.
+                const file = isSequenceFile(name) ? video : sidecar(video, "edit.json");
+                log(`${action} failed: ${describe(e, planOpts.script, ...namesInside(file))}`);
                 j.error = e.message;
                 say(`error: ${e.message}`);
             })
@@ -459,7 +477,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
             renameSync(tmp, join(dir, final));
         } catch (e) {
             rmSync(tmp, { force: true });
-            log("upload failed");
+            log(`upload failed: ${describe(e, name, final)}`);
             throw e;
         }
         log("upload done");
@@ -582,6 +600,9 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
             json({ ok: true });
         } else if (req.method === "PUT" && path === "/api/upload") {
             json({ ok: true, name: await upload(req, url.searchParams.get("name")) });
+        } else if (req.method === "POST" && path === "/api/error") {
+            reportFromPage(await body(req));
+            json({ ok: true });
         } else if (req.method === "GET" && path === "/api/files") {
             json(listFiles(dir, url.searchParams.get("name") ?? ""));
         } else if (req.method === "DELETE" && path === "/api/files") {
@@ -604,6 +625,11 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
     const server = createServer((req, res) => {
         handle(req, res).catch((e: Error) => {
             const status = e instanceof HttpError ? e.status : 500;
+            // An upload has already said so itself. A page that goes away halfway is not an error.
+            if (status >= 500 && !req.url?.startsWith("/api/upload") && !req.destroyed) {
+                const url = new URL(req.url ?? "/", "http://localhost");
+                log(`error in ${req.method} ${url.pathname.startsWith("/file/") ? "/file/" : url.pathname}: ${describe(e, ...url.searchParams.values())}`);
+            }
             if (!res.headersSent) res.writeHead(status, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ error: e.message }));
         });
@@ -620,6 +646,7 @@ export function startUi(opts: UiOptions): Promise<{ url: string; close: () => vo
             const actual = (server.address() as { port: number }).port;
             ok({
                 url: `http://${shown}:${actual}`,
+                describe,
                 close: () => {
                     clearInterval(ping);
                     watcher.close();

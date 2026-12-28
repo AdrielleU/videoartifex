@@ -334,6 +334,6 @@ test("the ui command prints no file names, the page still gets them", async t =>
 
     await sleep(100);
     const lines = printed.replace(dir, "<folder>");
-    assert.doesNotMatch(lines, /zebra|quokka|ocelot|mongoose|giraffe|walrus|trouble|\.mp4|\.json|videoartifex-/i);
-    for (const line of [/^upload done$/m, /^render started$/m, /^render done in \d+\.\d s$/m, /^render failed$/m, /^analyze failed$/m, /^rename done$/m, /^delete done$/m]) assert.match(lines, line);
+    assert.doesNotMatch(lines, /zebra|quokka|ocelot|mongoose|giraffe|walrus|\.mp4|\.json|videoartifex-/i);
+    for (const line of [/^upload done$/m, /^render started$/m, /^render done in \d+\.\d s$/m, /^render failed: .*fps 7/m, /^render failed: .*No such file/m, /^analyze failed: .*trouble with/m, /^rename done$/m, /^delete done$/m]) assert.match(lines, line);
 });
